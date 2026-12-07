@@ -1,0 +1,252 @@
+// Стартові склади на матч через API-Football (api-sports.io).
+//
+// Чому другий API: football-data.org на безкоштовному тарифі не дає складів.
+// Обмеження безкоштовного API-Football: 100 запитів на день і лише матчі
+// за вчора / сьогодні / завтра. Для складів цього досить — клуби оголошують
+// їх приблизно за годину до початку матчу.
+//
+// Матчі в двох API мають різні id, тому шукаємо "той самий" матч
+// за часом початку, лігою і схожістю назв команд.
+
+import { getTeamMatches } from './football.js';
+
+const API_URL = 'https://v3.football.api-sports.io';
+
+// Наші ліги (коди football-data) → id ліг в API-Football
+const LEAGUE_IDS = { PL: 39, PD: 140, BL1: 78, SA: 135, FL1: 61, CL: 2, UPL: 333, EL: 3, ECL: 848 };
+const OUR_LEAGUES = new Set(Object.values(LEAGUE_IDS));
+
+const cache = new Map();
+
+// Лічильник запитів за день (ліміт безкоштовного тарифу — 100, скидається о 00:00 UTC)
+const DAILY_LIMIT = 100;
+let usage = { day: '', count: 0 };
+
+export function budgetLeft() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (usage.day !== today) usage = { day: today, count: 0 };
+  return DAILY_LIMIT - usage.count;
+}
+
+async function request(path, cacheTime) {
+  const cached = cache.get(path);
+  if (cached && Date.now() - cached.time < cached.ttl) return cached.data;
+
+  if (budgetLeft() <= 0) throw new Error('Ліміт запитів на склади вичерпано на сьогодні (100/день). Спробуй завтра.');
+  usage.count++;
+
+  const response = await fetch(API_URL + path, {
+    headers: { 'x-apisports-key': process.env.API_FOOTBALL_KEY },
+  });
+  if (!response.ok) throw new Error(`Помилка API складів: ${response.status}`);
+
+  const data = await response.json();
+  // API-Football повертає помилки всередині відповіді, а не статусом
+  const errors = Object.values(data.errors || {});
+  if (errors.length) {
+    const text = String(errors[0]);
+    if (/limit/i.test(text)) throw new Error('Ліміт запитів на склади вичерпано на сьогодні (100/день). Спробуй завтра.');
+    throw new Error(`API складів: ${text}`);
+  }
+
+  // ttl може залежати від даних (наприклад, порожній склад перевіряємо частіше)
+  const ttl = typeof cacheTime === 'function' ? cacheTime(data) : cacheTime;
+  cache.set(path, { data, time: Date.now(), ttl });
+  return data;
+}
+
+// ---------- Пошук відповідного матчу ----------
+
+const STOP_WORDS = new Set([
+  'fc', 'cf', 'afc', 'ac', 'as', 'ssc', 'sc', 'sv', 'vfb', 'vfl', 'tsg', 'rc', 'ogc', 'osc', 'us', 'ss',
+  'club', 'de', 'del', 'la', 'calcio', 'football', 'hotspur', 'and', '1', '04', '05', '1899', '1907', '1909',
+]);
+
+// "Club Atlético de Madrid" → ["atletico", "madrid"]
+function tokens(name) {
+  return name
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '') // прибираємо наголоси: é → e, ü → u
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t));
+}
+
+// Наскільки назва команди з football-data схожа на назву з API-Football
+function similarity(ourTeam, theirName) {
+  // name/shortName у нас українською, тому порівнюємо англійські nameEn/shortNameEn
+  const ours = new Set([ourTeam.name, ourTeam.shortName, ourTeam.nameEn, ourTeam.shortNameEn].flatMap((n) => tokens(n || '')));
+  const theirs = tokens(theirName);
+  let score = 0;
+  for (const t of theirs) {
+    if (ours.has(t)) score += 2;
+    else if ([...ours].some((o) => o.startsWith(t) || t.startsWith(o))) score += 1; // man ↔ manchester
+  }
+  return score;
+}
+
+// Усі матчі за день (одним запитом). Кеш 15 хвилин
+async function fixturesOnDate(isoDate) {
+  const day = isoDate.slice(0, 10);
+  const data = await request(`/fixtures?date=${day}`, 15 * 60 * 1000);
+  return data.response.filter((f) => OUR_LEAGUES.has(f.league.id));
+}
+
+export async function findFixture(match) {
+  const kickoff = Date.parse(match.utcDate);
+  const fixtures = await fixturesOnDate(match.utcDate);
+
+  let best = null;
+  let bestScore = 0;
+  for (const f of fixtures) {
+    // Час початку має збігатися (з запасом 2 години на випадок перенесення)
+    if (Math.abs(f.fixture.timestamp * 1000 - kickoff) > 2 * 60 * 60 * 1000) continue;
+    const home = similarity(match.homeTeam, f.teams.home.name);
+    const away = similarity(match.awayTeam, f.teams.away.name);
+    if (home === 0 || away === 0) continue;
+    if (home + away > bestScore) {
+      best = f;
+      bestScore = home + away;
+    }
+  }
+  return best;
+}
+
+// API-Football пише назви англійською — ставимо наші українські.
+// Господарі/гості визначаємо за id команди в матчі API-Football
+function withOurNames(items, fixture, match) {
+  const names = {
+    [fixture.teams.home.id]: match.homeTeam.shortName || match.homeTeam.name,
+    [fixture.teams.away.id]: match.awayTeam.shortName || match.awayTeam.name,
+  };
+  return items.map((item) =>
+    item.team && names[item.team.id] ? { ...item, team: { ...item.team, name: names[item.team.id] } } : item
+  );
+}
+
+async function getLineups(fixtureId) {
+  const data = await request(
+    `/fixtures/lineups?fixture=${fixtureId}`,
+    // Склад уже є — він не зміниться, кешуємо на 6 годин. Немає — перевіримо за 5 хвилин
+    (d) => (d.response.length ? 6 * 60 * 60 * 1000 : 5 * 60 * 1000)
+  );
+  return data.response;
+}
+
+// ---------- Головна функція ----------
+
+const HOUR = 60 * 60 * 1000;
+
+function checkKey() {
+  if (!process.env.API_FOOTBALL_KEY) {
+    throw new Error('Склади й деталі матчів не налаштовані: додай API_FOOTBALL_KEY у файл .env');
+  }
+}
+
+const isLiveStatus = (m) => m.status === 'IN_PLAY' || m.status === 'PAUSED';
+
+// Обирає "актуальний" матч команди:
+// 1) той, що йде зараз; 2) той, що почнеться протягом 2 годин (тільки для складів);
+// 3) зіграний за останні ~30 годин. Також повертає наступний матч для підказки.
+async function pickTeamMatch(teamId, { includeSoon }) {
+  const { results, upcoming } = await getTeamMatches(teamId);
+  const now = Date.now();
+
+  const live = upcoming.find(isLiveStatus);
+  const soon = includeSoon && !live ? upcoming.find((m) => Date.parse(m.utcDate) - now < 2 * HOUR) : null;
+  const recent = results.find((m) => now - Date.parse(m.utcDate) < 30 * HOUR);
+  const next = upcoming.find((m) => !isLiveStatus(m)) || null;
+
+  return { match: live || soon || recent || null, next, isLive: Boolean(live) };
+}
+
+export async function getTeamLineup(teamId) {
+  checkKey();
+  const { match, next, isLive } = await pickTeamMatch(teamId, { includeSoon: true });
+  if (!match) return { match: null, next, lineups: [] };
+
+  const fixture = await findFixture(match);
+  if (!fixture) return { match, next, lineups: [], notFound: true };
+
+  const lineups = withOurNames(await getLineups(fixture.fixture.id), fixture, match);
+  return { match, next, lineups, isLive };
+}
+
+// Склад для конкретного матчу football-data (для сповіщень)
+export async function getMatchLineups(match) {
+  const fixture = await findFixture(match);
+  return fixture ? withOurNames(await getLineups(fixture.fixture.id), fixture, match) : [];
+}
+
+// ---------- Склад української команди ----------
+// football-data не має УПЛ, тому склад беремо з API-Football:
+// 1 запит — усі клуби України (кеш на тиждень), 1 запит — склад (кеш на добу)
+
+const POSITION_NAMES = { Goalkeeper: 'Goalkeeper', Defender: 'Defence', Midfielder: 'Midfield', Attacker: 'Offence' };
+
+export async function getUplSquad(team) {
+  if (!process.env.API_FOOTBALL_KEY) return [];
+  const clubs = await request('/teams?country=Ukraine', 7 * 24 * HOUR);
+  let best = null;
+  let bestScore = 0;
+  for (const { team: club } of clubs.response) {
+    const score = similarity(team, club.name);
+    if (score > bestScore) [best, bestScore] = [club, score];
+  }
+  if (!best) return [];
+
+  const data = await request(`/players/squads?team=${best.id}`, 24 * HOUR);
+  const players = data.response[0]?.players || [];
+  return players.map((p) => ({
+    name: p.name,
+    position: POSITION_NAMES[p.position] || p.position,
+    age: p.age,
+    number: p.number,
+  }));
+}
+
+// ---------- Деталі матчу: події і статистика ----------
+
+// Події: голи, картки, заміни, VAR. Під час матчу кеш 1 хв, після — 6 год
+async function getEvents(fixture, live) {
+  const data = await request(`/fixtures/events?fixture=${fixture.fixture.id}`, live ? 60 * 1000 : 6 * HOUR);
+  return data.response;
+}
+
+async function getStatistics(fixture, live) {
+  const data = await request(`/fixtures/statistics?fixture=${fixture.fixture.id}`, live ? 60 * 1000 : 6 * HOUR);
+  return data.response;
+}
+
+export async function getTeamDetails(teamId) {
+  checkKey();
+  const { match, next, isLive } = await pickTeamMatch(teamId, { includeSoon: false });
+  if (!match) return { match: null, next };
+
+  const fixture = await findFixture(match);
+  if (!fixture) return { match, next, notFound: true };
+
+  const [events, statistics] = await Promise.all([getEvents(fixture, isLive), getStatistics(fixture, isLive)]);
+  return {
+    match,
+    next,
+    isLive,
+    fixture,
+    events: withOurNames(events, fixture, match),
+    statistics: withOurNames(statistics, fixture, match),
+  };
+}
+
+// Усі події матчу + сам матч API-Football (для сповіщень і карток)
+export async function getMatchEvents(match) {
+  const fixture = await findFixture(match);
+  if (!fixture) return { fixture: null, events: [] };
+  return { fixture, events: withOurNames(await getEvents(fixture, true), fixture, match) };
+}
+
+// Голи матчу (для сповіщень "хто забив")
+export async function getGoals(match) {
+  const { events } = await getMatchEvents(match);
+  return events.filter((e) => e.type === 'Goal' && e.detail !== 'Missed Penalty');
+}

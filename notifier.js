@@ -1,0 +1,261 @@
+// Фонові сповіщення: раз на хвилину перевіряємо матчі і розсилаємо
+// ⏰ нагадування + склади, ⚽ голи, 🏁 фінальний рахунок, 🎯 результати прогнозів.
+// Що саме і коли надсилати, кожен чат обирає в ⚙️ Налаштуваннях (settings.js).
+//
+// Скільки це коштує запитів:
+// - football-data: 1 запит на хвилину (усі матчі вчора/сьогодні/завтра разом);
+// - API-Football (100/день): лише склади і автори голів для матчів улюблених команд,
+//   і тільки поки лишається запас — щоб користувачам теж вистачило.
+
+import { getMatchesAround, getMatch } from './football.js';
+import { InputFile } from 'grammy';
+import { getMatchLineups, getMatchEvents, budgetLeft } from './lineups.js';
+import { renderMatchCard } from './cards.js';
+import {
+  allFavoriteTeamIds,
+  followersOf,
+  getNotified,
+  pruneNotified,
+  hasPredictions,
+  pendingPredictionMatchIds,
+  settlePredictions,
+  getSettings,
+  save,
+} from './db.js';
+import { withChat, withTz } from './settings.js';
+import {
+  formatReminder,
+  formatLineupNotice,
+  formatGoal,
+  formatDisallowed,
+  formatFinal,
+  formatPredictResults,
+} from './format.js';
+
+const MINUTE = 60 * 1000;
+const HAS_LINEUP_API = () => Boolean(process.env.API_FOOTBALL_KEY);
+const RESERVE = 25; // стільки запитів API-Football лишаємо для команд користувачів
+
+const isLive = (m) => m.status === 'IN_PLAY' || m.status === 'PAUSED';
+const isUpcoming = (m) => m.status === 'SCHEDULED' || m.status === 'TIMED';
+const scoreOf = (m) => `${m.score.fullTime.home ?? 0}:${m.score.fullTime.away ?? 0}`;
+
+// Очки за прогноз: точний рахунок — 3, вгаданий результат (П1/Н/П2) — 1
+export function predictionPoints(prediction, match) {
+  const home = match.score.fullTime.home;
+  const away = match.score.fullTime.away;
+  if (prediction.home === home && prediction.away === away) return 3;
+  return Math.sign(prediction.home - prediction.away) === Math.sign(home - away) ? 1 : 0;
+}
+
+export function startNotifier(bot) {
+  // makeText — функція, бо текст для кожного чату свій (час у його часовому поясі)
+  async function send(chatIds, makeText) {
+    for (const chatId of chatIds) {
+      try {
+        const text = withChat(chatId, makeText);
+        await bot.api.sendMessage(chatId, text, { parse_mode: 'HTML' });
+      } catch (error) {
+        // Наприклад, користувач заблокував бота — просто пропускаємо
+        console.error(`Не вдалося надіслати в ${chatId}:`, error.description || error.message);
+      }
+    }
+  }
+
+  // Картинка + підпис. Картинку малюємо один раз на кожен часовий пояс (на ній є час матчу),
+  // завантажуємо в Telegram один раз, далі шлемо її file_id.
+  // Якщо картинка не намалювалась — надсилаємо просто текст
+  async function sendCard(chatIds, cardOptions, makeCaption) {
+    const byTz = Map.groupBy(chatIds, (chatId) => getSettings(chatId).tz);
+    for (const [tz, chats] of byTz) {
+      let photo;
+      try {
+        photo = new InputFile(await withTz(tz, () => renderMatchCard(cardOptions)), 'match.png');
+      } catch (error) {
+        console.error('Не вдалося намалювати картку:', error.message);
+        await send(chats, makeCaption);
+        continue;
+      }
+      for (const chatId of chats) {
+        try {
+          const caption = withChat(chatId, makeCaption);
+          const message = await bot.api.sendPhoto(chatId, photo, { caption, parse_mode: 'HTML' });
+          photo = message.photo.at(-1).file_id;
+        } catch (error) {
+          console.error(`Не вдалося надіслати в ${chatId}:`, error.description || error.message);
+        }
+      }
+    }
+  }
+
+  async function tryLineups(match) {
+    if (!HAS_LINEUP_API() || budgetLeft() <= RESERVE) return [];
+    try {
+      return await getMatchLineups(match);
+    } catch {
+      return [];
+    }
+  }
+
+  // Події матчу: хто забив, червоні картки (якщо API-Football доступний)
+  async function tryEvents(match) {
+    if (!HAS_LINEUP_API() || budgetLeft() <= RESERVE) return { fixture: null, events: [] };
+    try {
+      return await getMatchEvents(match);
+    } catch {
+      return { fixture: null, events: [] };
+    }
+  }
+
+  const isGoal = (e) => e.type === 'Goal' && e.detail !== 'Missed Penalty';
+
+  // "67' B. Saka · асист D. Rice" — рядок під рахунком на картці
+  function goalNote(goal) {
+    if (!goal) return null;
+    const time = `${goal.time.elapsed}${goal.time.extra ? '+' + goal.time.extra : ''}'`;
+    const kind = goal.detail === 'Own Goal' ? ' (автогол)' : goal.detail === 'Penalty' ? ' (пен.)' : '';
+    const assist = goal.assist?.name ? ` · асист ${goal.assist.name}` : '';
+    return `${time} ${goal.player?.name || ''}${kind}${assist}`;
+  }
+
+  async function handleFavorites(m, n, followers) {
+    const now = Date.now();
+    const kickoff = Date.parse(m.utcDate);
+    const settings = new Map(followers.map((chatId) => [chatId, getSettings(chatId)]));
+    const want = (key) => followers.filter((chatId) => settings.get(chatId)[key]);
+
+    // Що вже надіслали кожному чату: { "<chatId>": { reminder, lineup } }
+    n.chats ??= {};
+    // (n.reminder — старий формат, коли нагадування було одне на всіх)
+    const state = (chatId) => (n.chats[chatId] ??= n.reminder ? { reminder: true, lineup: n.lineup } : {});
+
+    // Поки матч не почався, базовий рахунок 0:0 — тоді жоден гол не загубиться
+    if (isUpcoming(m)) n.score = '0:0';
+
+    // Склади беремо щонайбільше раз за перевірку (і лише коли комусь потрібні)
+    let lineups = null;
+    const getLineups = async () => (lineups ??= await tryLineups(m));
+
+    // ⏰ Нагадування — кожному чату за стільки хвилин, скільки він обрав
+    if (isUpcoming(m)) {
+      for (const chatId of followers) {
+        const s = settings.get(chatId);
+        const st = state(chatId);
+        if (st.reminder || !s.remind || kickoff - now > s.remind * MINUTE) continue;
+        const withLineups = s.lineups ? await getLineups() : null; // null — склади вимкнені
+        await send([chatId], () => formatReminder(m, withLineups));
+        st.reminder = true;
+        st.lineup = Boolean(withLineups?.length);
+      }
+    }
+
+    // 📋 Склади окремим повідомленням, якщо в нагадуванні їх ще не було (перевіряємо раз на 10 хв)
+    const waitingLineups = want('lineups').filter((chatId) => {
+      const st = state(chatId);
+      return !st.lineup && (st.reminder || !settings.get(chatId).remind);
+    });
+    if (
+      waitingLineups.length &&
+      kickoff - now <= 50 * MINUTE &&
+      now - kickoff < 30 * MINUTE &&
+      now - (n.lineupCheck || 0) > 10 * MINUTE
+    ) {
+      n.lineupCheck = now;
+      const found = await getLineups();
+      if (found.length) {
+        await send(waitingLineups, () => formatLineupNotice(m, found));
+        for (const chatId of waitingLineups) state(chatId).lineup = true;
+      }
+    }
+
+    // ⚽ Голи: порівнюємо рахунок з попереднім
+    if (isLive(m) || m.status === 'FINISHED') {
+      const score = scoreOf(m);
+      if (n.score === undefined) {
+        n.score = score; // бот щойно запустився посеред матчу — старі голи не розсилаємо
+      } else if (score !== n.score) {
+        const [prevHome, prevAway] = n.score.split(':').map(Number);
+        const home = m.score.fullTime.home ?? 0;
+        const away = m.score.fullTime.away ?? 0;
+
+        const goalFans = want('goals');
+        if (home + away < prevHome + prevAway) {
+          await send(goalFans, () => formatDisallowed(m));
+        } else if (goalFans.length) {
+          const sides = [];
+          if (home > prevHome) sides.push('home');
+          if (away > prevAway) sides.push('away');
+          // Автора шукаємо, лише якщо за хвилину забила одна команда
+          const { fixture, events } = sides.length === 1 ? await tryEvents(m) : { events: [] };
+          const goal = events.filter(isGoal).at(-1) || null;
+          for (const side of sides) {
+            const card = { match: m, fixture, events, headline: 'ГОЛ!', note: goalNote(goal) };
+            await sendCard(goalFans, card, () => formatGoal(m, goal, side));
+          }
+        }
+        n.score = score;
+      }
+    }
+
+    // 🏁 Фінальний свисток (не розсилаємо про давно завершені матчі після перезапуску)
+    if (m.status === 'FINISHED' && !n.final) {
+      n.final = true;
+      const finalFans = want('final');
+      if (finalFans.length && now - kickoff < 4 * 60 * MINUTE) {
+        const { fixture, events } = await tryEvents(m);
+        await sendCard(finalFans, { match: m, fixture, events }, () => formatFinal(m));
+      }
+    }
+  }
+
+  // 🎯 Нараховуємо очки за прогнози і надсилаємо результати в кожен чат
+  async function settle(m) {
+    const results = settlePredictions(m.id, (p) => predictionPoints(p, m));
+    const byChat = Map.groupBy(results, (r) => r.chatId);
+    for (const [chatId, list] of byChat) await send([chatId], () => formatPredictResults(m, list));
+  }
+
+  let running = false;
+  let tick = 0;
+
+  async function check() {
+    if (running) return; // попередня перевірка ще триває
+    running = true;
+    tick++;
+    try {
+      const favorites = allFavoriteTeamIds();
+      const matches = await getMatchesAround();
+      const seen = new Set();
+
+      for (const m of matches) {
+        seen.add(m.id);
+        const isFavorite = favorites.has(m.homeTeam.id) || favorites.has(m.awayTeam.id);
+        if (isFavorite) {
+          const followers = [...new Set([...followersOf(m.homeTeam.id), ...followersOf(m.awayTeam.id)])];
+          await handleFavorites(m, getNotified(m.id), followers);
+        }
+        if (m.status === 'FINISHED' && hasPredictions(m.id)) await settle(m);
+      }
+
+      // Раз на 30 хв: прогнози на матчі поза вікном (наприклад, бот був вимкнений)
+      if (tick % 30 === 1) {
+        const old = pendingPredictionMatchIds().filter((id) => !seen.has(id)).slice(0, 3);
+        for (const id of old) {
+          const m = await getMatch(id);
+          if (m.status === 'FINISHED') await settle(m);
+        }
+        pruneNotified();
+      }
+
+      save();
+    } catch (error) {
+      console.error('Помилка перевірки матчів:', error.message);
+    } finally {
+      running = false;
+    }
+  }
+
+  check();
+  setInterval(check, MINUTE);
+  console.log('🔔 Сповіщення увімкнено (перевірка щохвилини)');
+}

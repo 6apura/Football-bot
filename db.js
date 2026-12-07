@@ -1,0 +1,159 @@
+// Проста "база даних" у JSON-файлі: data/db.json.
+// Для невеликого бота цього досить; при тисячах користувачів варто перейти на SQLite.
+//
+// Що зберігаємо:
+//   favorites:   { "<chatId>": [teamId, ...] }            — улюблені команди
+//   predictions: { "<matchId>": { "<chatId>:<userId>": {...} } } — прогнози гри "Вгадай рахунок"
+//   points:      { "<chatId>": { "<userId>": {name, points, exact, outcome, played} } }
+//   notified:    { "<matchId>": { chats, score, final, time } } — що вже надіслали
+//   settings:    { "<chatId>": { tz, remind, lineups, goals, final } } — налаштування чату
+
+import fs from 'fs';
+import path from 'path';
+
+// На хостингу дані лежать на окремому диску: його шлях задаємо змінною DATA_DIR
+export const DATA_DIR = process.env.DATA_DIR || path.join(import.meta.dirname, 'data');
+const FILE = path.join(DATA_DIR, 'db.json');
+
+const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {} };
+
+function load() {
+  try {
+    return { ...EMPTY, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) };
+  } catch {
+    return structuredClone(EMPTY);
+  }
+}
+
+const db = load();
+
+// Записуємо спершу в тимчасовий файл, потім перейменовуємо —
+// так файл не зіпсується, якщо бот вимкнуть посеред запису
+export function save() {
+  fs.mkdirSync(path.dirname(FILE), { recursive: true });
+  fs.writeFileSync(FILE + '.tmp', JSON.stringify(db, null, 2));
+  fs.renameSync(FILE + '.tmp', FILE);
+}
+
+// ---------- Улюблені команди ----------
+
+export const MAX_FAVORITES = 5;
+
+export function getFavorites(chatId) {
+  return db.favorites[chatId] || [];
+}
+
+// Повертає true, якщо команду додано, false — якщо прибрано
+export function toggleFavorite(chatId, teamId) {
+  const list = getFavorites(chatId);
+  if (list.includes(teamId)) {
+    db.favorites[chatId] = list.filter((id) => id !== teamId);
+  } else {
+    if (list.length >= MAX_FAVORITES) throw new Error(`Можна стежити максимум за ${MAX_FAVORITES} командами`);
+    db.favorites[chatId] = [...list, teamId];
+  }
+  save();
+  return db.favorites[chatId].includes(teamId);
+}
+
+// Хто стежить за командою: [chatId, ...]
+export function followersOf(teamId) {
+  return Object.entries(db.favorites)
+    .filter(([, teams]) => teams.includes(teamId))
+    .map(([chatId]) => Number(chatId));
+}
+
+export function allFavoriteTeamIds() {
+  return new Set(Object.values(db.favorites).flat());
+}
+
+// ---------- Налаштування чату ----------
+
+export const DEFAULT_SETTINGS = {
+  tz: 'Europe/Prague', // часовий пояс
+  remind: 60, // за скільки хвилин нагадувати про матч (0 — не нагадувати)
+  lineups: true, // надсилати склади
+  goals: true, // надсилати голи
+  final: true, // надсилати фінальний рахунок
+};
+
+export function getSettings(chatId) {
+  return { ...DEFAULT_SETTINGS, ...db.settings[chatId] };
+}
+
+export function updateSettings(chatId, patch) {
+  db.settings[chatId] = { ...db.settings[chatId], ...patch };
+  save();
+  return getSettings(chatId);
+}
+
+// ---------- Що вже надіслали (щоб не дублювати після перезапуску) ----------
+
+export function getNotified(matchId) {
+  if (!db.notified[matchId]) db.notified[matchId] = { time: Date.now() };
+  return db.notified[matchId];
+}
+
+// Прибираємо записи старші за 3 дні
+export function pruneNotified() {
+  const limit = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  for (const [id, n] of Object.entries(db.notified)) {
+    if (n.time < limit) delete db.notified[id];
+  }
+}
+
+// ---------- Прогнози ----------
+
+export function setPrediction(matchId, chatId, user, home, away) {
+  db.predictions[matchId] ??= {};
+  db.predictions[matchId][`${chatId}:${user.id}`] = {
+    chatId,
+    userId: user.id,
+    name: user.first_name || user.username || 'Гравець',
+    home,
+    away,
+    time: Date.now(),
+  };
+  save();
+}
+
+export function getPrediction(matchId, chatId, userId) {
+  return db.predictions[matchId]?.[`${chatId}:${userId}`] || null;
+}
+
+export function predictionsFor(matchId) {
+  return Object.values(db.predictions[matchId] || {});
+}
+
+export function hasPredictions(matchId) {
+  return Boolean(db.predictions[matchId]);
+}
+
+export function pendingPredictionMatchIds() {
+  return Object.keys(db.predictions).map(Number);
+}
+
+// Нараховує очки і прибирає прогнози на завершений матч
+export function settlePredictions(matchId, scoreFn) {
+  const results = [];
+  for (const p of predictionsFor(matchId)) {
+    const points = scoreFn(p);
+    db.points[p.chatId] ??= {};
+    const row = (db.points[p.chatId][p.userId] ??= { name: p.name, points: 0, exact: 0, outcome: 0, played: 0 });
+    row.name = p.name;
+    row.points += points;
+    row.played += 1;
+    if (points === 3) row.exact += 1;
+    if (points === 1) row.outcome += 1;
+    results.push({ ...p, points });
+  }
+  delete db.predictions[matchId];
+  save();
+  return results;
+}
+
+export function leaderboard(chatId) {
+  return Object.values(db.points[chatId] || {}).sort(
+    (a, b) => b.points - a.points || b.exact - a.exact || a.played - b.played
+  );
+}
