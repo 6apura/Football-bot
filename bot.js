@@ -35,7 +35,7 @@ import {
 } from './format.js';
 import { compareTeams } from './compare.js';
 import { getTeamLineup, getTeamDetails } from './lineups.js';
-import { renderMatchCard, renderCompareCard, renderStandingsCard, renderLeaguesMenu, MENU_LEAGUES } from './cards.js';
+import { renderMatchCard, renderCompareCard, renderStandingsCard, renderLeaguesMenu, MENU_LEAGUES, renderTeamCard, renderWelcomeCard } from './cards.js';
 import {
   getFavorites,
   toggleFavorite,
@@ -146,7 +146,9 @@ function actionsKeyboard(code) {
     .text('🏁 Результати', `results:${code}`)
     .row()
     .text('🔴 Live', 'live')
-    .text('🏠 Усі ліги', 'menu');
+    .danger()
+    .text('🏠 Усі ліги', 'menu')
+    .primary();
 }
 
 // Кнопки під карткою команди, складом, деталями матчу.
@@ -161,7 +163,9 @@ function teamKeyboard(teamId, current, chatId) {
   return keyboard
     .row()
     .text(following ? '💔 Не стежити' : '⭐ Стежити', `fav:${teamId}:${current}`)
-    .text('🏠 Ліги', 'menu');
+    .style(following ? 'danger' : 'success')
+    .text('🏠 Ліги', 'menu')
+    .primary();
 }
 
 // ---------- Ліги ----------
@@ -175,23 +179,24 @@ const actions = {
 
 // ---------- /start і /help ----------
 
+// Банер однаковий для всіх — після першого надсилання беремо його за file_id
+let welcomeFileId = null;
+
 bot.command('start', async (ctx) => {
   const name = escapeHtml(ctx.from?.first_name || 'друже');
-  await ctx.reply(
-    `⚽ <b>Привіт, ${name}!</b>\n` +
-      '━━━━━━━━━━━━━━━━\n\n' +
-      'Я — твій футбольний помічник 🏟\n\n' +
-      '📊 Таблиці, 👟 бомбардири, 📅 розклад\n' +
-      '🔴 Live-рахунки і ⚽ деталі матчів\n' +
-      '🛡 Картка команди, 👥 склад, 📋 склад на матч\n' +
-      '⚖️ Порівняння і шанси на перемогу\n' +
-      '⭐ Сповіщення про голи улюблених команд\n' +
-      '🎯 Гра «Вгадай рахунок» з друзями\n\n' +
-      '✍️ <b>Просто напиши назву клубу</b> — наприклад, <i>Арсенал</i>\n' +
-      '⚖️ Або дві через дефіс — <i>Реал - Барселона</i>\n\n' +
-      '👇 Кнопки внизу — для всього іншого',
-    { parse_mode: 'HTML', reply_markup: mainKeyboard }
-  );
+  const caption =
+    `⚽ <b>Привіт, ${name}!</b> Я — твій футбольний помічник.\n\n` +
+    '✍️ Напиши назву клубу — <i>Арсенал</i>\n' +
+    '⚖️ Або дві через дефіс — <i>Реал - Барселона</i>\n\n' +
+    '👇 Кнопки внизу — для всього іншого';
+  try {
+    const photo = welcomeFileId || new InputFile(await renderWelcomeCard(), 'welcome.png');
+    const message = await ctx.replyWithPhoto(photo, { caption, parse_mode: 'HTML', reply_markup: mainKeyboard });
+    welcomeFileId ??= message.photo.at(-1).file_id;
+  } catch (error) {
+    console.error('Банер привітання не вийшов:', error.message);
+    await ctx.reply(caption, { parse_mode: 'HTML', reply_markup: mainKeyboard });
+  }
   await sendLeaguesMenu(ctx);
 });
 
@@ -295,12 +300,22 @@ bot.callbackQuery('live', async (ctx) => {
 
 // ---------- Команда: картка, склад, склад на матч, деталі ----------
 
+// Картка команди — картинкою; якщо намалювати не вдалося — текстом, як раніше
 async function sendTeamCard(ctx, team) {
   const matches = await getTeamMatches(team.id);
-  await ctx.reply(formatTeam(team, matches), {
-    parse_mode: 'HTML',
-    reply_markup: teamKeyboard(team.id, 'card', ctx.chat.id),
-  });
+  const reply_markup = teamKeyboard(team.id, 'card', ctx.chat.id);
+  try {
+    await ctx.replyWithChatAction('upload_photo');
+    const png = await renderTeamCard(team, matches);
+    await ctx.replyWithPhoto(new InputFile(png, 'team.png'), {
+      caption: `🛡 <b>${escapeHtml(team.name)}</b>${team.venue ? ` · 🏟 ${escapeHtml(team.venue)}` : ''}`,
+      parse_mode: 'HTML',
+      reply_markup,
+    });
+  } catch (error) {
+    console.error('Картка команди картинкою не вийшла:', error.message);
+    await ctx.reply(formatTeam(team, matches), { parse_mode: 'HTML', reply_markup });
+  }
 }
 
 async function sendSquad(ctx, team) {

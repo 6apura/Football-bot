@@ -545,3 +545,179 @@ export async function renderLeaguesMenu() {
   if (logos.every(Boolean)) menuPng = png; // якщо якийсь логотип не завантажився — спробуємо наступного разу
   return png;
 }
+
+// ---------- 🛡 Картка команди ----------
+// Емблема і назва, форма (В/Н/П), останні результати й найближчі матчі
+
+function shortDate(iso, withTime) {
+  return new Date(iso).toLocaleString('uk-UA', {
+    timeZone: currentTz(),
+    day: '2-digit',
+    month: '2-digit',
+    ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}),
+  });
+}
+
+function sectionTitle(y, label) {
+  return (
+    text(48, y, label, { size: 22, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
+    `<rect x="48" y="${y + 14}" width="${W - 96}" height="2" fill="${C.gold}" opacity="0.25"/>`
+  );
+}
+
+// Рядок матчу: господарі праворуч від центру ← [рахунок або час] → гості
+function matchRow(y, m, crests, { left, center, centerColor, centerText, note }) {
+  const mid = y + 32;
+  let row = `<rect x="40" y="${y}" width="${W - 80}" height="64" rx="14" fill="#fff" opacity="0.045"/>`;
+  row += text(64, mid + 8, left, { size: 20, weight: 600, color: C.muted, anchor: 'start' });
+  row += text(W / 2 - 128, mid + 9, teamName(m.homeTeam), { size: 26, weight: 700, anchor: 'end', maxWidth: 320 });
+  row += crests[0] ? `<image href="${crests[0]}" x="${W / 2 - 104}" y="${mid - 19}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>` : '';
+  row += `<rect x="${W / 2 - 52}" y="${mid - 22}" width="104" height="44" rx="12" fill="${center}"/>`;
+  row += text(W / 2, mid + 9, centerText, { size: 24, weight: 800, color: centerColor });
+  row += crests[1] ? `<image href="${crests[1]}" x="${W / 2 + 66}" y="${mid - 19}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>` : '';
+  row += text(W / 2 + 128, mid + 9, teamName(m.awayTeam), { size: 26, weight: 700, anchor: 'start', maxWidth: note ? 250 : 380 });
+  if (note) row += text(W - 64, mid + 7, note, { size: 16, weight: 600, color: C.muted, anchor: 'end', maxWidth: 170 });
+  return row;
+}
+
+const RESULT_STYLE = { W: [C.green, C.white], D: ['#64748b', C.white], L: [C.red, C.white] };
+
+export async function renderTeamCard(team, { results, upcoming }) {
+  const shownResults = results.slice(0, 5);
+  const shownUpcoming = upcoming.slice(0, 5);
+  const all = [...shownResults, ...shownUpcoming];
+  const [own, ...pairs] = await Promise.all([
+    loadCrest(team.crest),
+    ...all.map((m) => Promise.all([loadCrest(m.homeTeam.crest), loadCrest(m.awayTeam.crest)])),
+  ]);
+
+  // Результат з погляду нашої команди
+  const outcome = (m) => {
+    const { home, away } = m.score.fullTime;
+    const isHome = m.homeTeam.id === team.id;
+    const diff = isHome ? home - away : away - home;
+    return diff > 0 ? 'W' : diff < 0 ? 'L' : 'D';
+  };
+
+  // Шапка: емблема, назва, стадіон; праворуч — форма (від старшого до свіжого)
+  let body = crest(140, 140, 150, own, team);
+  body += text(250, 128, team.name, { size: 46, weight: 800, anchor: 'start', maxWidth: 560 });
+  if (team.venue) body += text(250, 174, team.venue, { size: 22, weight: 500, color: C.muted, anchor: 'start', maxWidth: 560 });
+  if (shownResults.length) {
+    const form = shownResults.map(outcome).reverse();
+    body += text(W - 60, 100, 'ФОРМА', { size: 18, weight: 800, color: C.gold, anchor: 'end', spacing: 3 });
+    body += formRow(W - 60, 140, [...form].reverse(), 'end');
+  }
+
+  let y = 270;
+  body += sectionTitle(y, 'ОСТАННІ МАТЧІ');
+  y += 36;
+  if (!shownResults.length) {
+    body += text(W / 2, y + 40, 'Немає даних', { size: 24, weight: 500, color: C.muted });
+    y += 64;
+  }
+  shownResults.forEach((m, i) => {
+    const [bg, fg] = RESULT_STYLE[outcome(m)];
+    body += matchRow(y, m, pairs[i], {
+      left: shortDate(m.utcDate),
+      center: bg,
+      centerColor: fg,
+      centerText: `${m.score.fullTime.home} : ${m.score.fullTime.away}`,
+    });
+    y += 74;
+  });
+
+  y += 30;
+  body += sectionTitle(y, 'НАЙБЛИЖЧІ МАТЧІ');
+  y += 36;
+  if (!shownUpcoming.length) {
+    body += text(W / 2, y + 40, 'Поки не заплановано', { size: 24, weight: 500, color: C.muted });
+    y += 64;
+  }
+  shownUpcoming.forEach((m, i) => {
+    const live = m.status === 'IN_PLAY' || m.status === 'PAUSED';
+    const [date, time] = shortDate(m.utcDate, true).split(', ');
+    body += matchRow(y, m, pairs[shownResults.length + i], {
+      left: live ? 'LIVE' : date,
+      center: live ? C.red : 'rgba(255,255,255,0.1)',
+      centerColor: live ? C.white : C.gold,
+      centerText: live ? `${m.score.fullTime.home ?? 0} : ${m.score.fullTime.away ?? 0}` : time,
+      note: m.competition?.name,
+    });
+    y += 74;
+  });
+
+  return toPng(svgDoc(y + 70, body));
+}
+
+// ---------- 👋 Банер привітання ----------
+// Однаковий для всіх (ім'я пишемо в підписі), тому малюємо один раз
+
+const FEATURES = [
+  ['table', 'Таблиці', 'бомбардири · розклад'],
+  ['live', 'Live', 'рахунки і деталі матчів'],
+  ['squad', 'Склади', 'команда і склад на матч'],
+  ['vs', 'Порівняння', 'шанси на перемогу'],
+  ['star', 'Сповіщення', 'голи улюблених команд'],
+  ['target', 'Прогнози', 'гра «Вгадай рахунок»'],
+];
+
+// Прості іконки з фігур (у шрифті немає емодзі)
+function featureIcon(kind, cx, cy) {
+  const g = C.gold;
+  switch (kind) {
+    case 'table':
+      return [0, 1, 2].map((i) => `<rect x="${cx - 26}" y="${cy - 20 + i * 16}" width="${52 - i * 12}" height="9" rx="4.5" fill="${g}"/>`).join('');
+    case 'live':
+      return `<circle cx="${cx}" cy="${cy}" r="24" fill="none" stroke="${C.red}" stroke-width="4" opacity="0.5"/><circle cx="${cx}" cy="${cy}" r="14" fill="${C.red}"/>`;
+    case 'squad':
+      return [-22, 0, 22].map((dx, i) => `<circle cx="${cx + dx}" cy="${cy - 8 + (i === 1 ? -6 : 0)}" r="9" fill="${g}"/><rect x="${cx + dx - 11}" y="${cy + 4 + (i === 1 ? -6 : 0)}" width="22" height="18" rx="8" fill="${g}"/>`).join('');
+    case 'vs':
+      return text(cx, cy + 11, 'VS', { size: 32, weight: 800, color: g });
+    case 'star': {
+      const pts = Array.from({ length: 10 }, (_, i) => {
+        const r = i % 2 ? 12 : 28;
+        const a = (Math.PI / 5) * i - Math.PI / 2;
+        return `${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`;
+      });
+      return `<polygon points="${pts.join(' ')}" fill="${g}"/>`;
+    }
+    case 'target':
+      return `<circle cx="${cx}" cy="${cy}" r="26" fill="none" stroke="${g}" stroke-width="5"/><circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="${g}" stroke-width="5"/><circle cx="${cx}" cy="${cy}" r="5" fill="${g}"/>`;
+    default:
+      return '';
+  }
+}
+
+let welcomePng = null;
+
+export async function renderWelcomeCard() {
+  if (welcomePng) return welcomePng;
+  const TOP = 190;
+  const GAP = 24;
+  const TILE_W = (W - 96 - 2 * GAP) / 3;
+  const TILE_H = 200;
+
+  let body =
+    text(W / 2, 96, 'ФУТБОЛЬНИЙ ПОМІЧНИК', { size: 50, weight: 800, color: C.gold, spacing: 4 }) +
+    text(W / 2, 140, 'топ-ліги Європи, єврокубки та УПЛ', { size: 24, weight: 500, color: C.muted });
+
+  FEATURES.forEach(([icon, title, sub], i) => {
+    const x = 48 + (i % 3) * (TILE_W + GAP);
+    const y = TOP + Math.floor(i / 3) * (TILE_H + GAP);
+    const cx = x + TILE_W / 2;
+    body += `<rect x="${x}" y="${y}" width="${TILE_W}" height="${TILE_H}" rx="22" fill="#fff" opacity="0.06"/>`;
+    body += `<rect x="${x}" y="${y}" width="${TILE_W}" height="${TILE_H}" rx="22" fill="none" stroke="${C.gold}" stroke-opacity="0.35" stroke-width="2"/>`;
+    body += `<circle cx="${cx}" cy="${y + 64}" r="42" fill="#fff" opacity="0.08"/>`;
+    body += featureIcon(icon, cx, y + 64);
+    body += text(cx, y + 144, title, { size: 30, weight: 800 });
+    body += text(cx, y + 178, sub, { size: 19, weight: 500, color: C.muted, maxWidth: TILE_W - 24 });
+  });
+
+  const y = TOP + 2 * TILE_H + GAP + 40;
+  body += `<rect x="48" y="${y}" width="${W - 96}" height="84" rx="22" fill="${C.gold}" opacity="0.12"/>`;
+  body += text(W / 2, y + 53, 'Просто напиши назву клубу — або дві через дефіс', { size: 26, weight: 700, color: C.gold });
+
+  welcomePng = await toPng(svgDoc(y + 84 + 80, body));
+  return welcomePng;
+}
