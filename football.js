@@ -3,7 +3,7 @@
 // але назовні всі функції виглядають однаково — боту не треба знати, звідки дані.
 
 import * as sdb from './sportsdb.js';
-import { getUplSquad } from './lineups.js';
+import { getUplSquad, getLiveFixtures, matchForFixture } from './lineups.js';
 import { localizeTeams } from './teamNames.js';
 
 const API_URL = 'https://api.football-data.org/v4';
@@ -133,14 +133,58 @@ export async function getRecentResults(code) {
 
 // ---------- Live-матчі ----------
 
+// Назви турнірів за id з API-Football (для матчів, яких немає в наших списках)
+const API_FOOTBALL_LEAGUES = {
+  39: "Прем'єр-ліга",
+  140: 'Ла Ліга',
+  78: 'Бундесліга',
+  135: 'Серія A',
+  61: 'Ліга 1',
+  2: 'Ліга чемпіонів',
+  3: 'Ліга Європи',
+  848: 'Ліга конференцій',
+  333: "Українська Прем'єр-ліга",
+};
+
+// Матч з API-Football → наш формат: беремо наш матч (з українськими назвами),
+// а рахунок, статус і хвилину — з API-Football, бо вони в реальному часі
+function liveFromFixture(fixture, ourMatches) {
+  const { status, timestamp } = fixture.fixture;
+  const ours = matchForFixture(fixture, ourMatches);
+  const team = (t) => ({ id: -t.id, name: t.name, shortName: t.name, tla: t.name.slice(0, 3).toUpperCase(), crest: t.logo });
+  return {
+    ...(ours || {
+      id: null,
+      utcDate: new Date(timestamp * 1000).toISOString(),
+      homeTeam: team(fixture.teams.home),
+      awayTeam: team(fixture.teams.away),
+      competition: { name: API_FOOTBALL_LEAGUES[fixture.league.id] || fixture.league.name },
+    }),
+    status: ['HT', 'BT'].includes(status.short) ? 'PAUSED' : 'IN_PLAY',
+    minute: status.short === 'P' ? 'пен.' : status.elapsed ? `${status.elapsed}${status.extra ? '+' + status.extra : ''}'` : null,
+    score: { fullTime: { home: fixture.goals.home ?? 0, away: fixture.goals.away ?? 0 } },
+  };
+}
+
 // Матчі, які йдуть прямо зараз (у всіх доступних лігах).
-// Кеш лише 30 секунд, щоб рахунок був свіжим
+// Повертає { matches, realtime }: realtime = false, якщо рахунок може запізнюватися
 export async function getLiveMatches() {
-  const [data, other] = await Promise.all([
-    request('/matches?status=IN_PLAY,PAUSED', 30 * 1000),
-    sdbOrEmpty(sdb.getLiveMatches),
-  ]);
-  return [...linkMatches(data.matches), ...other];
+  // Наші матчі навколо сьогодні — щоб узяти українські назви й емблеми.
+  // Матчі УПЛ/єврокубків беремо вже завантажені, не чекаючи (peek)
+  const around = await request(`/matches?dateFrom=${dateAfterDays(-1)}&dateTo=${dateAfterDays(1)}`, 50 * 1000);
+  const ourMatches = [...linkMatches(around.matches), ...sdb.peekAllMatches()];
+  try {
+    const fixtures = await getLiveFixtures();
+    return { matches: fixtures.map((f) => liveFromFixture(f, ourMatches)), realtime: true };
+  } catch (error) {
+    // Немає ключа або вичерпано ліміт API-Football — показуємо football-data (із запізненням)
+    console.error('Live з API-Football недоступний:', error.message);
+    const [data, other] = await Promise.all([
+      request('/matches?status=IN_PLAY,PAUSED', 30 * 1000),
+      sdbOrEmpty(sdb.getLiveMatches),
+    ]);
+    return { matches: [...linkMatches(data.matches), ...other], realtime: false };
+  }
 }
 
 // ---------- Пошук команди ----------

@@ -93,6 +93,34 @@ async function fixturesOnDate(isoDate) {
   return data.response.filter((f) => OUR_LEAGUES.has(f.league.id));
 }
 
+// ---------- 🔴 Live у реальному часі ----------
+// football-data на безкоштовному тарифі віддає рахунок із запізненням, а тут — реальний
+// рахунок і хвилина. Один запит повертає ВСІ live-матчі; кеш 1 хвилина.
+
+const LIVE_RESERVE = 10; // якщо запитів лишилось менше — не витрачаємо їх на Live
+
+export async function getLiveFixtures() {
+  checkKey();
+  if (budgetLeft() <= LIVE_RESERVE) throw new Error('Ліміт API-Football майже вичерпано');
+  const data = await request('/fixtures?live=all', 60 * 1000);
+  return data.response.filter((f) => OUR_LEAGUES.has(f.league.id));
+}
+
+// Шукає серед наших матчів (з українськими назвами) той самий матч, що й у API-Football
+export function matchForFixture(fixture, matches) {
+  const kickoff = fixture.fixture.timestamp * 1000;
+  let best = null;
+  let bestScore = 0;
+  for (const m of matches) {
+    if (Math.abs(Date.parse(m.utcDate) - kickoff) > 2 * 60 * 60 * 1000) continue;
+    const home = similarity(m.homeTeam, fixture.teams.home.name);
+    const away = similarity(m.awayTeam, fixture.teams.away.name);
+    if (home === 0 || away === 0) continue;
+    if (home + away > bestScore) [best, bestScore] = [m, home + away];
+  }
+  return best;
+}
+
 export async function findFixture(match) {
   const kickoff = Date.parse(match.utcDate);
   const fixtures = await fixturesOnDate(match.utcDate);

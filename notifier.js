@@ -9,7 +9,7 @@
 
 import { getMatchesAround, getMatch } from './football.js';
 import { InputFile } from 'grammy';
-import { getMatchLineups, getMatchEvents, budgetLeft } from './lineups.js';
+import { getMatchLineups, getMatchEvents, budgetLeft, getLiveFixtures, matchForFixture } from './lineups.js';
 import { renderMatchCard } from './cards.js';
 import {
   allFavoriteTeamIds,
@@ -118,7 +118,16 @@ export function startNotifier(bot) {
     return `${time} ${goal.player?.name || ''}${kind}${assist}`;
   }
 
-  async function handleFavorites(m, n, followers) {
+  // realtime — цей самий матч з API-Football (live=all), якщо є свіжі дані
+  async function handleFavorites(fdMatch, n, followers, realtime) {
+    // Рахунок і статус — з API-Football (у реальному часі), решта — з нашого матчу
+    const m = realtime
+      ? {
+          ...fdMatch,
+          status: ['HT', 'BT'].includes(realtime.fixture.status.short) ? 'PAUSED' : 'IN_PLAY',
+          score: { fullTime: { home: realtime.goals.home ?? 0, away: realtime.goals.away ?? 0 } },
+        }
+      : fdMatch;
     const now = Date.now();
     const kickoff = Date.parse(m.utcDate);
     const settings = new Map(followers.map((chatId) => [chatId, getSettings(chatId)]));
@@ -171,9 +180,16 @@ export function startNotifier(bot) {
     // ⚽ Голи: порівнюємо рахунок з попереднім
     if (isLive(m) || m.status === 'FINISHED') {
       const score = scoreOf(m);
+      const source = realtime ? 'api' : 'fd';
+      const goals = (s) => s.split(':').map(Number).reduce((a, b) => a + b, 0);
+      // football-data запізнюється: якщо його рахунок "відстає" від уже показаного
+      // з API-Football — це не скасований гол, а просто затримка. Чекаємо
+      const lagging = source === 'fd' && n.scoreSource === 'api' && n.score && goals(score) < goals(n.score);
+
       if (n.score === undefined) {
         n.score = score; // бот щойно запустився посеред матчу — старі голи не розсилаємо
-      } else if (score !== n.score) {
+        n.scoreSource = source;
+      } else if (score !== n.score && !lagging) {
         const [prevHome, prevAway] = n.score.split(':').map(Number);
         const home = m.score.fullTime.home ?? 0;
         const away = m.score.fullTime.away ?? 0;
@@ -194,6 +210,7 @@ export function startNotifier(bot) {
           }
         }
         n.score = score;
+        n.scoreSource = source;
       }
     }
 
@@ -215,6 +232,38 @@ export function startNotifier(bot) {
     for (const [chatId, list] of byChat) await send([chatId], () => formatPredictResults(m, list));
   }
 
+  // ⏱ Рахунок у реальному часі для матчів улюблених команд.
+  // football-data на безкоштовному тарифі запізнюється, тому під час таких матчів
+  // раз на 3 хвилини питаємо API-Football (один запит — усі live-матчі одразу).
+  // Коли ліміт API-Football підходить до резерву — працюємо лише з football-data
+  const LIVE_EVERY = 3 * MINUTE;
+  let lastLive = { time: 0, fixtures: [] };
+
+  async function realtimeScores(favoriteMatches) {
+    const result = new Map();
+    const now = Date.now();
+    // Матчі, що йдуть або мали б іти (football-data може ще не знати, що матч почався)
+    const playing = favoriteMatches.filter(
+      (m) => isLive(m) || (m.status !== 'FINISHED' && now >= Date.parse(m.utcDate) && now - Date.parse(m.utcDate) < 150 * MINUTE)
+    );
+    if (playing.length === 0 || !HAS_LINEUP_API()) return result;
+
+    if (now - lastLive.time >= LIVE_EVERY && budgetLeft() > RESERVE) {
+      try {
+        lastLive = { time: now, fixtures: await getLiveFixtures() };
+      } catch (error) {
+        console.error('Live з API-Football недоступний:', error.message);
+      }
+    }
+    if (now - lastLive.time > LIVE_EVERY + MINUTE) return result; // дані застаріли
+
+    for (const fixture of lastLive.fixtures) {
+      const ours = matchForFixture(fixture, playing);
+      if (ours) result.set(ours.id, fixture);
+    }
+    return result;
+  }
+
   let running = false;
   let tick = 0;
 
@@ -226,13 +275,14 @@ export function startNotifier(bot) {
       const favorites = allFavoriteTeamIds();
       const matches = await getMatchesAround();
       const seen = new Set();
+      const isFavorite = (m) => favorites.has(m.homeTeam.id) || favorites.has(m.awayTeam.id);
+      const realtime = await realtimeScores(matches.filter(isFavorite));
 
       for (const m of matches) {
         seen.add(m.id);
-        const isFavorite = favorites.has(m.homeTeam.id) || favorites.has(m.awayTeam.id);
-        if (isFavorite) {
+        if (isFavorite(m)) {
           const followers = [...new Set([...followersOf(m.homeTeam.id), ...followersOf(m.awayTeam.id)])];
-          await handleFavorites(m, getNotified(m.id), followers);
+          await handleFavorites(m, getNotified(m.id), followers, realtime.get(m.id));
         }
         if (m.status === 'FINISHED' && hasPredictions(m.id)) await settle(m);
       }

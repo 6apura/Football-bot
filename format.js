@@ -171,10 +171,12 @@ export function formatResults(leagueName, matches) {
 
 // ---------- Live ----------
 
-export function formatLive(matches) {
+// realtime = false — дані з football-data, рахунок може запізнюватися на кілька хвилин
+export function formatLive({ matches, realtime }) {
   if (matches.length === 0) {
     return title('🔴', 'LIVE') + 'Зараз жоден матч не йде 💤\nЗагляньте пізніше!';
   }
+  const delayNote = realtime ? '' : '\n\n<i>⏳ Рахунок може запізнюватися на кілька хвилин.</i>';
 
   // Групуємо по турнірах
   const byCompetition = new Map();
@@ -185,12 +187,14 @@ export function formatLive(matches) {
   }
 
   const blocks = [...byCompetition].map(([name, list]) => {
-    const rows = list.map((m) => (m.status === 'PAUSED' ? `${scoreLine(m)}  ⏸ <i>перерва</i>` : scoreLine(m)));
+    // Хвилина матчу ("67'") або перерва — моноширинним, щоб рахунки стояли рівно
+    const clock = (m) => (m.status === 'PAUSED' ? 'пер.' : m.minute || '');
+    const rows = list.map((m) => `<code>${escape(clock(m).padStart(6))}</code> ${scoreLine(m)}`);
     return `🏆 <b>${escape(name)}</b>\n${rows.join('\n')}`;
   });
 
   const time = formatTime(new Date().toISOString());
-  return title('🔴', 'LIVE', `Оновлено о ${time}`) + blocks.join('\n\n');
+  return title('🔴', 'LIVE', `Оновлено о ${time}`) + blocks.join('\n\n') + delayNote;
 }
 
 // ---------- Картка команди ----------
