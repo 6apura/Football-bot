@@ -34,7 +34,7 @@ import {
 } from './format.js';
 import { compareTeams } from './compare.js';
 import { getTeamLineup, getTeamDetails } from './lineups.js';
-import { renderMatchCard, renderCompareCard, renderStandingsCard } from './cards.js';
+import { renderMatchCard, renderCompareCard, renderStandingsCard, renderLeaguesMenu, MENU_LEAGUES } from './cards.js';
 import {
   getFavorites,
   toggleFavorite,
@@ -97,13 +97,39 @@ const mainKeyboard = new Keyboard()
   .persistent()
   .placeholder('Напиши назву клубу…');
 
+// Кнопки повторюють сітку 3×3 на картинці-меню.
+// Кольори кнопок (style) — нова можливість Telegram: primary — синій, danger — червоний, success — зелений
+const MENU_BUTTONS = {
+  PL: '🏴 АПЛ', PD: '🇪🇸 Ла Ліга', BL1: '🇩🇪 Бундесліга',
+  SA: '🇮🇹 Серія A', FL1: '🇫🇷 Ліга 1', UPL: '🇺🇦 УПЛ',
+  CL: '🏆 ЛЧ', EL: '🟠 ЛЄ', ECL: '🟢 ЛК',
+};
+
 function leaguesKeyboard() {
   const keyboard = new InlineKeyboard();
-  for (const [code, name] of Object.entries(LEAGUES)) {
-    keyboard.text(name, `league:${code}`).row();
+  MENU_LEAGUES.forEach((league, i) => {
+    if (i > 0 && i % 3 === 0) keyboard.row();
+    keyboard.text(MENU_BUTTONS[league.code], `league:${league.code}`);
+    if (league.cup) keyboard.primary();
+  });
+  return keyboard.row().text('🔴 Live зараз', 'live').danger().text('🔍 Пошук команди', 'search').success();
+}
+
+// Меню ліг: картинка + кнопки. Картинку завантажуємо в Telegram один раз,
+// далі надсилаємо за file_id (миттєво). Не вийшло намалювати — текстове меню
+let menuFileId = null;
+const MENU_CAPTION = '🏆 <b>Обери лігу</b> — таблиця, бомбардири, розклад і результати';
+
+async function sendLeaguesMenu(ctx) {
+  const options = { caption: MENU_CAPTION, parse_mode: 'HTML', reply_markup: leaguesKeyboard() };
+  try {
+    if (menuFileId) return await ctx.replyWithPhoto(menuFileId, options);
+    const message = await ctx.replyWithPhoto(new InputFile(await renderLeaguesMenu(), 'leagues.png'), options);
+    menuFileId = message.photo.at(-1).file_id;
+  } catch (error) {
+    console.error('Меню ліг картинкою не вийшло:', error.message);
+    await ctx.reply('🏆 <b>Обери лігу:</b>', { parse_mode: 'HTML', reply_markup: leaguesKeyboard() });
   }
-  keyboard.text('🔴 Live зараз', 'live').text('🔍 Пошук команди', 'search');
-  return keyboard;
 }
 
 function actionsKeyboard(code) {
@@ -161,7 +187,7 @@ bot.command('start', async (ctx) => {
       '👇 Кнопки внизу — для всього іншого',
     { parse_mode: 'HTML', reply_markup: mainKeyboard }
   );
-  await ctx.reply('🏆 <b>Обери лігу:</b>', { parse_mode: 'HTML', reply_markup: leaguesKeyboard() });
+  await sendLeaguesMenu(ctx);
 });
 
 const HELP_TEXT =
@@ -193,7 +219,7 @@ bot.command('help', async (ctx) => {
 
 bot.callbackQuery('menu', async (ctx) => {
   await ctx.answerCallbackQuery();
-  await ctx.reply('🏆 <b>Обери лігу:</b>', { parse_mode: 'HTML', reply_markup: leaguesKeyboard() });
+  await sendLeaguesMenu(ctx);
 });
 
 bot.callbackQuery(/^league:(\w+)$/, async (ctx) => {
@@ -660,9 +686,7 @@ bot.callbackQuery(/^set:(.+)$/, async (ctx) => {
 
 // ---------- Постійні кнопки внизу екрана ----------
 
-bot.hears(BUTTONS.leagues, (ctx) =>
-  ctx.reply('🏆 <b>Обери лігу:</b>', { parse_mode: 'HTML', reply_markup: leaguesKeyboard() })
-);
+bot.hears(BUTTONS.leagues, sendLeaguesMenu);
 bot.hears(BUTTONS.live, sendLive);
 bot.hears(BUTTONS.favorites, sendFavorites);
 bot.hears(BUTTONS.predict, sendPredictIntro);

@@ -489,3 +489,59 @@ export async function renderStandingsCard({ leagueName, code, table }) {
 
   return toPng(svgDoc(y + 60, body));
 }
+
+// ---------- 🏆 Меню ліг ----------
+// Сітка 3×3: логотип ліги на білому кружечку, назва і країна.
+// Порядок плиток збігається з кнопками під картинкою.
+
+const FD_LOGO = (code) => `https://crests.football-data.org/${code}.png`;
+const SDB_LOGO = (file) => `https://r2.thesportsdb.com/images/media/league/badge/${file}.png`;
+
+export const MENU_LEAGUES = [
+  { code: 'PL', title: "Прем'єр-ліга", sub: 'Англія', logo: FD_LOGO('PL') },
+  { code: 'PD', title: 'Ла Ліга', sub: 'Іспанія', logo: FD_LOGO('PD') },
+  { code: 'BL1', title: 'Бундесліга', sub: 'Німеччина', logo: FD_LOGO('BL1') },
+  { code: 'SA', title: 'Серія A', sub: 'Італія', logo: FD_LOGO('SA') },
+  { code: 'FL1', title: 'Ліга 1', sub: 'Франція', logo: FD_LOGO('FL1') },
+  { code: 'UPL', title: 'УПЛ', sub: 'Україна', logo: SDB_LOGO('qprvpy1471773025') },
+  { code: 'CL', title: 'Ліга чемпіонів', sub: 'УЄФА', logo: FD_LOGO('CL'), cup: true },
+  { code: 'EL', title: 'Ліга Європи', sub: 'УЄФА', logo: FD_LOGO('EL'), cup: true },
+  { code: 'ECL', title: 'Ліга конференцій', sub: 'УЄФА', logo: SDB_LOGO('ymfo5j1718775759'), cup: true, dark: true },
+];
+
+let menuPng = null; // меню однакове для всіх — малюємо один раз
+
+export async function renderLeaguesMenu() {
+  if (menuPng) return menuPng;
+  const logos = await Promise.all(MENU_LEAGUES.map((l) => loadCrest(l.logo)));
+
+  const TOP = 170;
+  const GAP = 24;
+  const TILE_W = (W - 2 * 48 - 2 * GAP) / 3;
+  const TILE_H = 250;
+
+  let body =
+    text(W / 2, 92, 'ОБЕРИ ЛІГУ', { size: 50, weight: 800, color: C.gold, spacing: 4 }) +
+    text(W / 2, 134, 'таблиці · бомбардири · розклад · результати', { size: 24, weight: 500, color: C.muted });
+
+  MENU_LEAGUES.forEach((league, i) => {
+    const x = 48 + (i % 3) * (TILE_W + GAP);
+    const y = TOP + Math.floor(i / 3) * (TILE_H + GAP);
+    const cx = x + TILE_W / 2;
+    const accent = league.cup ? C.teal : C.gold;
+
+    body += `<rect x="${x}" y="${y}" width="${TILE_W}" height="${TILE_H}" rx="22" fill="#fff" opacity="0.06"/>`;
+    body += `<rect x="${x}" y="${y}" width="${TILE_W}" height="${TILE_H}" rx="22" fill="none" stroke="${accent}" stroke-opacity="0.35" stroke-width="2"/>`;
+    body += `<circle cx="${cx}" cy="${y + 88}" r="62" fill="${league.dark ? '#0b1f3a' : '#fff'}"/>`; // білий логотип — на темному кружечку
+    body += logos[i]
+      ? `<image href="${logos[i]}" x="${cx - 42}" y="${y + 46}" width="84" height="84" preserveAspectRatio="xMidYMid meet"/>`
+      : text(cx, y + 100, league.code, { size: 30, weight: 800, color: C.bgTop });
+    body += text(cx, y + 194, league.title, { size: 28, weight: 800, maxWidth: TILE_W - 24 });
+    body += text(cx, y + 228, league.sub.toUpperCase(), { size: 18, weight: 600, color: accent, spacing: 3 });
+  });
+
+  const height = TOP + 3 * TILE_H + 2 * GAP + 80;
+  const png = await toPng(svgDoc(height, body));
+  if (logos.every(Boolean)) menuPng = png; // якщо якийсь логотип не завантажився — спробуємо наступного разу
+  return png;
+}
