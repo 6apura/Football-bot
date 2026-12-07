@@ -752,8 +752,18 @@ bot.catch((err) => {
 
 // ---------- Запуск ----------
 
+// Службові налаштування профілю не важливі для роботи: якщо Telegram відмовив
+// (наприклад, 429 — опис бота можна міняти лише кілька разів на добу), просто пишемо в лог
+async function safely(what, call) {
+  try {
+    await call();
+  } catch (error) {
+    console.error(`Не вдалося оновити ${what}:`, error.message);
+  }
+}
+
 // Підказки команд у меню Telegram (кнопка «Меню» біля поля вводу)
-await bot.api.setMyCommands([
+await safely('меню команд', () => bot.api.setMyCommands([
   { command: 'start', description: '🏠 Головне меню' },
   { command: 'live', description: '🔴 Матчі, які йдуть зараз' },
   { command: 'team', description: '🛡 Картка команди' },
@@ -766,13 +776,13 @@ await bot.api.setMyCommands([
   { command: 'top', description: '🏆 Таблиця прогнозистів' },
   { command: 'settings', description: '⚙️ Часовий пояс і сповіщення' },
   { command: 'help', description: '❓ Допомога' },
-]);
+]));
 
 // Опис бота: його видно в профілі та до першого натискання /start
-await bot.api.setMyShortDescription(
+await safely('короткий опис', () => bot.api.setMyShortDescription(
   '⚽ Таблиці, live-рахунки, склади, сповіщення про голи і гра «Вгадай рахунок» по топ-лігах Європи та УПЛ'
-);
-await bot.api.setMyDescription(
+));
+await safely('опис', () => bot.api.setMyDescription(
   '⚽ Футбольна статистика в Telegram\n\n' +
     '📊 Таблиці, 👟 бомбардири, 📅 розклад\n' +
     '🔴 Live-рахунки і ⚽ деталі матчів\n' +
@@ -782,15 +792,36 @@ await bot.api.setMyDescription(
     '🎯 Гра «Вгадай рахунок» з друзями\n\n' +
     '🏴 АПЛ · 🇪🇸 Ла Ліга · 🇩🇪 Бундесліга · 🇮🇹 Серія А · 🇫🇷 Ліга 1 · 🏆 Ліга чемпіонів · 🇺🇦 УПЛ\n\n' +
     'Натисни «Почати» 👇'
-);
+));
 
 // Хостинг перед оновленням надсилає SIGTERM — акуратно зупиняємось,
 // щоб новий запуск не конфліктував зі старим за повідомлення
 process.once('SIGTERM', () => bot.stop());
 process.once('SIGINT', () => bot.stop());
 
-bot.start({ allowed_updates: ['message', 'callback_query', 'inline_query'] });
-console.log('✅ Бот запущений! Напиши йому /start у Telegram');
+// Під час оновлення на хостингу стара копія ще кілька секунд працює, і Telegram
+// відповідає новій 409 Conflict. Не падаємо, а чекаємо і пробуємо знову
+let stopping = false;
+process.once('SIGTERM', () => (stopping = true));
+process.once('SIGINT', () => (stopping = true));
+
+async function startPolling() {
+  for (let attempt = 1; !stopping; attempt++) {
+    try {
+      await bot.start({
+        allowed_updates: ['message', 'callback_query', 'inline_query'],
+        onStart: () => console.log('✅ Бот запущений! Напиши йому /start у Telegram'),
+      });
+      return; // bot.stop() — нормальна зупинка
+    } catch (error) {
+      const wait = Math.min(5 * attempt, 30);
+      console.error(`Бот не зміг стартувати (${error.message}), повтор через ${wait} с`);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+    }
+  }
+}
+
+startPolling();
 
 // Заздалегідь завантажуємо список команд, щоб перший пошук відповів швидко
 getAllTeams()
@@ -798,3 +829,6 @@ getAllTeams()
   .catch((error) => console.error('Не вдалося завантажити команди:', error.message));
 
 startNotifier(bot);
+
+// Випадкова помилка в асинхронному коді не повинна вбивати весь процес
+process.on('unhandledRejection', (error) => console.error('Необроблена помилка:', error));
