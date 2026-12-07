@@ -9,7 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
-import { currentTz } from './settings.js';
+import { currentTz, cityOf } from './settings.js';
 
 const require = createRequire(import.meta.url);
 const FONTS_DIR = path.join(import.meta.dirname, 'assets', 'fonts');
@@ -566,10 +566,10 @@ function sectionTitle(y, label) {
 }
 
 // Рядок матчу: господарі праворуч від центру ← [рахунок або час] → гості
-function matchRow(y, m, crests, { left, center, centerColor, centerText, note }) {
+function matchRow(y, m, crests, { left = '', leftColor = C.muted, center, centerColor, centerText, note }) {
   const mid = y + 32;
   let row = `<rect x="40" y="${y}" width="${W - 80}" height="64" rx="14" fill="#fff" opacity="0.045"/>`;
-  row += text(64, mid + 8, left, { size: 20, weight: 600, color: C.muted, anchor: 'start' });
+  row += text(64, mid + 8, left, { size: 20, weight: 700, color: leftColor, anchor: 'start' });
   row += text(W / 2 - 128, mid + 9, teamName(m.homeTeam), { size: 26, weight: 700, anchor: 'end', maxWidth: 320 });
   row += crests[0] ? `<image href="${crests[0]}" x="${W / 2 - 104}" y="${mid - 19}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>` : '';
   row += `<rect x="${W / 2 - 52}" y="${mid - 22}" width="104" height="44" rx="12" fill="${center}"/>`;
@@ -720,4 +720,392 @@ export async function renderWelcomeCard() {
 
   welcomePng = await toPng(svgDoc(y + 84 + 80, body));
   return welcomePng;
+}
+
+// =====================================================================
+// Решта екранів картинками: бомбардири, розклад, результати, Live,
+// склад команди, склад на матч (поле), мої команди, таблиця прогнозистів
+// =====================================================================
+
+// Шапка списку: назва золотом ліворуч, підзаголовок праворуч
+function listHeader(title, subtitle) {
+  return (
+    text(48, 78, title.toUpperCase(), { size: 34, weight: 800, color: C.gold, anchor: 'start', spacing: 1, maxWidth: 700 }) +
+    (subtitle ? text(W - 48, 78, subtitle, { size: 22, weight: 500, color: C.muted, anchor: 'end', maxWidth: 420 }) : '')
+  );
+}
+
+const cleanLeague = (name) => String(name).replace(/^[^\p{L}]+/u, ''); // без емодзі-прапора
+
+function dayLabel(iso) {
+  const s = new Date(iso).toLocaleDateString('uk-UA', { timeZone: currentTz(), weekday: 'long', day: 'numeric', month: 'long' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function groupBy(items, key) {
+  const map = new Map();
+  for (const item of items) {
+    const k = key(item);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(item);
+  }
+  return map;
+}
+
+const crestPairs = (matches) =>
+  Promise.all(matches.map((m) => Promise.all([loadCrest(m.homeTeam.crest), loadCrest(m.awayTeam.crest)])));
+
+const timeOf = (iso) => new Date(iso).toLocaleTimeString('uk-UA', { timeZone: currentTz(), hour: '2-digit', minute: '2-digit' });
+
+const MAX_ROWS = 40; // щоб картинка не була безкінечною
+
+// Порожній стан: одна велика підказка посередині
+function emptyCard(title, subtitle, message) {
+  const body = listHeader(title, subtitle) + text(W / 2, 200, message, { size: 30, weight: 600, color: C.muted, maxWidth: W - 120 });
+  return toPng(svgDoc(300, body));
+}
+
+// ---------- 📅 Розклад і 🏁 результати ліги ----------
+
+export async function renderFixturesCard({ leagueName, matches, mode }) {
+  const isResults = mode === 'results';
+  const title = cleanLeague(leagueName);
+  const subtitle = isResults ? 'результати за тиждень' : `найближчі матчі · ${cityOfTz()}`;
+  if (!matches.length) return emptyCard(title, subtitle, isResults ? 'За останній тиждень матчів не було' : 'На найближчий тиждень матчів немає');
+
+  const shown = matches.slice(0, MAX_ROWS);
+  const crests = await crestPairs(shown);
+  let body = listHeader(title, subtitle);
+  let y = 150;
+  let i = 0;
+  for (const [day, list] of groupBy(shown, (m) => dayLabel(m.utcDate))) {
+    body += sectionTitle(y, day.toUpperCase());
+    y += 36;
+    for (const m of list) {
+      const live = m.status === 'IN_PLAY' || m.status === 'PAUSED';
+      const score = `${m.score.fullTime.home ?? 0} : ${m.score.fullTime.away ?? 0}`;
+      body += matchRow(y, m, crests[i++], {
+        left: live ? 'LIVE' : '',
+        leftColor: C.red,
+        center: live ? C.red : isResults ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.1)',
+        centerColor: live || isResults ? C.white : C.gold,
+        centerText: live || isResults ? score : timeOf(m.utcDate),
+      });
+      y += 74;
+    }
+    y += 24;
+  }
+  if (matches.length > shown.length) {
+    body += text(W / 2, y + 10, `і ще ${matches.length - shown.length} матчів…`, { size: 22, weight: 600, color: C.muted });
+    y += 40;
+  }
+  return toPng(svgDoc(y + 50, body));
+}
+
+const cityOfTz = () => `час: ${cityOf(currentTz())}`;
+
+// ---------- 🔴 Live ----------
+
+export async function renderLiveCard({ matches, realtime }) {
+  const updated = `оновлено о ${timeOf(new Date().toISOString())}`;
+  if (!matches.length) return emptyCard('Live', updated, 'Зараз жоден матч не йде — загляни пізніше');
+
+  const shown = matches.slice(0, MAX_ROWS);
+  const crests = await crestPairs(shown);
+  let body =
+    `<circle cx="62" cy="67" r="13" fill="${C.red}"/>` +
+    text(88, 78, 'LIVE', { size: 34, weight: 800, color: C.white, anchor: 'start', spacing: 2 }) +
+    text(W - 48, 78, updated, { size: 22, weight: 500, color: C.muted, anchor: 'end' });
+  let y = 150;
+  let i = 0;
+  for (const [name, list] of groupBy(shown, (m) => m.competition.name)) {
+    body += sectionTitle(y, name.toUpperCase());
+    y += 36;
+    for (const m of list) {
+      body += matchRow(y, m, crests[i++], {
+        left: m.status === 'PAUSED' ? 'перерва' : m.minute || '',
+        leftColor: C.red,
+        center: C.red,
+        centerColor: C.white,
+        centerText: `${m.score.fullTime.home ?? 0} : ${m.score.fullTime.away ?? 0}`,
+      });
+      y += 74;
+    }
+    y += 24;
+  }
+  if (!realtime) {
+    body += text(W / 2, y + 6, 'Рахунок може запізнюватися на кілька хвилин', { size: 20, weight: 500, color: C.muted });
+    y += 36;
+  }
+  return toPng(svgDoc(y + 50, body));
+}
+
+// ---------- 👟 Бомбардири ----------
+
+const PODIUM = ['#f5c542', '#cbd5e1', '#d97706'];
+
+export async function renderScorersCard({ leagueName, scorers }) {
+  const title = cleanLeague(leagueName);
+  if (!scorers.length) return emptyCard(title, 'бомбардири', 'Даних про бомбардирів поки немає');
+
+  const list = scorers.slice(0, 20);
+  const crests = await Promise.all(list.map((s) => loadCrest(s.team.crest)));
+  const ROW = 66;
+  let body = listHeader(title, 'найкращі бомбардири');
+  const head = 150;
+  body += text(W - 230, head, 'ГОЛИ', { size: 18, weight: 800, color: C.gold, spacing: 2 });
+  body += text(W - 100, head, 'ПАСИ', { size: 18, weight: 800, color: C.muted, spacing: 2 });
+
+  list.forEach((s, i) => {
+    const y = head + 20 + i * ROW;
+    const mid = y + ROW / 2;
+    if (i % 2 === 0) body += `<rect x="40" y="${y}" width="${W - 80}" height="${ROW}" rx="14" fill="#fff" opacity="0.045"/>`;
+    body += i < 3
+      ? `<circle cx="88" cy="${mid}" r="20" fill="${PODIUM[i]}"/>` + text(88, mid + 8, i + 1, { size: 22, weight: 800, color: '#1a1a1a' })
+      : text(88, mid + 8, i + 1, { size: 24, weight: 800, color: C.muted });
+    body += crests[i]
+      ? `<image href="${crests[i]}" x="128" y="${mid - 20}" width="40" height="40" preserveAspectRatio="xMidYMid meet"/>`
+      : '';
+    body += text(188, mid - 2, s.player.name, { size: 26, weight: 700, anchor: 'start', maxWidth: 640 });
+    body += text(188, mid + 24, teamName(s.team), { size: 18, weight: 500, color: C.muted, anchor: 'start', maxWidth: 640 });
+    body += text(W - 230, mid + 11, s.goals, { size: 34, weight: 800, color: C.gold });
+    body += text(W - 100, mid + 9, s.assists ?? '—', { size: 26, weight: 700, color: C.muted });
+  });
+  return toPng(svgDoc(head + 20 + list.length * ROW + 80, body));
+}
+
+// ---------- 👥 Склад команди ----------
+
+const SQUAD_GROUPS = [
+  ['Goalkeeper', 'ВОРОТАРІ'],
+  ['Defence', 'ЗАХИСНИКИ'],
+  ['Midfield', 'ПІВЗАХИСНИКИ'],
+  ['Offence', 'НАПАДНИКИ'],
+];
+
+function ageOf(p) {
+  if (p.age) return p.age;
+  if (!p.dateOfBirth) return null;
+  const born = new Date(p.dateOfBirth);
+  const now = new Date();
+  let years = now.getFullYear() - born.getFullYear();
+  if (now.getMonth() < born.getMonth() || (now.getMonth() === born.getMonth() && now.getDate() < born.getDate())) years--;
+  return years;
+}
+
+export async function renderSquadCard(team) {
+  const squad = team.squad || [];
+  const own = await loadCrest(team.crest);
+  let body = crest(118, 112, 120, own, team);
+  body += text(210, 104, team.name, { size: 42, weight: 800, anchor: 'start', maxWidth: 900 });
+  const ages = squad.map(ageOf).filter(Boolean);
+  const info = [`${squad.length} гравців`, ages.length ? `середній вік ${(ages.reduce((a, b) => a + b, 0) / ages.length).toFixed(1)}` : '', team.coach?.name ? `тренер: ${team.coach.name}` : '']
+    .filter(Boolean)
+    .join(' · ');
+  body += text(210, 146, info, { size: 22, weight: 500, color: C.muted, anchor: 'start', maxWidth: 940 });
+
+  if (!squad.length) {
+    body += text(W / 2, 260, 'Даних про склад поки немає', { size: 28, weight: 600, color: C.muted });
+    return toPng(svgDoc(340, body));
+  }
+
+  const known = SQUAD_GROUPS.map(([k]) => k);
+  const groups = [...SQUAD_GROUPS, [null, 'ІНШІ']];
+  const COLS = 3;
+  const COL_W = (W - 96) / COLS;
+  const ROW = 70;
+  let y = 220;
+  for (const [key, label] of groups) {
+    const players = squad.filter((p) => (key ? p.position === key : !known.includes(p.position)));
+    if (!players.length) continue;
+    players.sort((a, b) => (a.number ?? 99) - (b.number ?? 99) || a.name.localeCompare(b.name));
+    body += sectionTitle(y, `${label} · ${players.length}`);
+    y += 30;
+    players.forEach((p, i) => {
+      const x = 48 + (i % COLS) * COL_W;
+      const top = y + Math.floor(i / COLS) * ROW;
+      const mid = top + ROW / 2;
+      body += `<rect x="${x}" y="${top + 6}" width="${COL_W - 14}" height="${ROW - 12}" rx="14" fill="#fff" opacity="0.05"/>`;
+      const hasNumber = p.number != null;
+      const nx = hasNumber ? x + 68 : x + 22;
+      if (hasNumber) {
+        body += `<circle cx="${x + 34}" cy="${mid}" r="21" fill="${C.gold}"/>`;
+        body += text(x + 34, mid + 8, p.number, { size: 20, weight: 800, color: '#1a1a1a' });
+      }
+      body += text(nx, mid - 1, p.name, { size: 21, weight: 700, anchor: 'start', maxWidth: COL_W - (nx - x) - 28 });
+      const years = ageOf(p);
+      if (years) body += text(nx, mid + 22, `${years} р.`, { size: 16, weight: 500, color: C.muted, anchor: 'start' });
+    });
+    y += Math.ceil(players.length / COLS) * ROW + 40;
+  }
+  return toPng(svgDoc(y + 50, body));
+}
+
+// ---------- 📋 Склад на матч: футбольне поле ----------
+// Господарі — у нижній половині поля, гості — у верхній.
+// Позиції беремо з grid API-Football ("лінія:місце"), кольори — з форми команди
+
+const POS_ROW = { G: 1, D: 2, M: 3, F: 4 };
+
+function placePlayers(lineup) {
+  const players = lineup.startXI.map((x) => x.player);
+  const hasGrid = players.every((p) => p.grid);
+  const rowOf = (p) => (hasGrid ? Number(p.grid.split(':')[0]) : POS_ROW[p.pos] || 3);
+  const colOf = (p, i) => (hasGrid ? Number(p.grid.split(':')[1]) : i);
+  const rows = new Map();
+  players.forEach((p, i) => {
+    const r = rowOf(p);
+    if (!rows.has(r)) rows.set(r, []);
+    rows.get(r).push({ p, c: colOf(p, i) });
+  });
+  for (const list of rows.values()) list.sort((a, b) => a.c - b.c);
+  return rows;
+}
+
+const surname = (name) => {
+  const parts = String(name || '').split(' ');
+  if (parts.length > 1 && /^(junior|jr.?|neto|filho)$/i.test(parts.at(-1))) return parts.slice(-2).join(' ');
+  return parts.length > 1 && parts[0].length <= 3 ? parts.slice(1).join(' ') : parts.at(-1);
+};
+
+const hexColor = (c, fallback) => (c && /^[0-9a-f]{6}$/i.test(c) ? `#${c}` : fallback);
+
+function pitchTeam(lineup, { top, height, flip, fallback }) {
+  const rows = placePlayers(lineup);
+  const maxRow = Math.max(...rows.keys());
+  const color = hexColor(lineup.team.colors?.player?.primary, fallback);
+  const numberColor = hexColor(lineup.team.colors?.player?.number, '#111111');
+  const PX = 70;
+  const PW = W - 2 * PX;
+  let out = '';
+  for (const [r, list] of rows) {
+    const step = (height - 190) / Math.max(maxRow - 1, 1); // 70 від воріт, 120 від центру поля
+    const y = flip ? top + 70 + (r - 1) * step : top + height - 70 - (r - 1) * step;
+    const ordered = flip ? [...list].reverse() : list;
+    ordered.forEach(({ p }, i) => {
+      const x = PX + (PW * (i + 1)) / (ordered.length + 1);
+      out += `<circle cx="${x}" cy="${y}" r="30" fill="${color}" stroke="#fff" stroke-width="3"/>`;
+      out += text(x, y + 8, p.number ?? '', { size: 22, weight: 800, color: numberColor });
+      out += `<rect x="${x - 86}" y="${y + 36}" width="172" height="30" rx="15" fill="#000" opacity="0.35"/>`;
+      out += text(x, y + 58, surname(p.name), { size: 19, weight: 700, maxWidth: 164 });
+    });
+  }
+  return out;
+}
+
+function pitchLines(top, height) {
+  const x = 40;
+  const w = W - 80;
+  const mid = top + height / 2;
+  const line = 'fill="none" stroke="#fff" stroke-opacity="0.35" stroke-width="3"';
+  const boxW = 520;
+  const smallW = 240;
+  return (
+    `<rect x="${x}" y="${top}" width="${w}" height="${height}" rx="12" ${line}/>` +
+    `<line x1="${x}" y1="${mid}" x2="${x + w}" y2="${mid}" stroke="#fff" stroke-opacity="0.35" stroke-width="3"/>` +
+    `<circle cx="${W / 2}" cy="${mid}" r="90" ${line}/>` +
+    `<rect x="${(W - boxW) / 2}" y="${top}" width="${boxW}" height="150" ${line}/>` +
+    `<rect x="${(W - smallW) / 2}" y="${top}" width="${smallW}" height="55" ${line}/>` +
+    `<rect x="${(W - boxW) / 2}" y="${top + height - 150}" width="${boxW}" height="150" ${line}/>` +
+    `<rect x="${(W - smallW) / 2}" y="${top + height - 55}" width="${smallW}" height="55" ${line}/>`
+  );
+}
+
+export async function renderLineupCard({ match, lineups, isLive }) {
+  const [home, away] = lineups;
+  const [homeCrest, awayCrest] = await Promise.all([loadCrest(match.homeTeam.crest), loadCrest(match.awayTeam.crest)]);
+  const status = isLive ? 'LIVE' : match.status === 'FINISHED' ? 'завершено' : formatDate(match.utcDate);
+
+  // Шапка: гості зверху (як на полі), господарі знизу — тут лише назви з формаціями
+  let body =
+    text(W / 2, 64, 'СКЛАДИ НА МАТЧ', { size: 30, weight: 800, color: C.gold, spacing: 3 }) +
+    text(W / 2, 100, `${match.competition?.name || ''} · ${status}`, { size: 20, weight: 500, color: isLive ? C.red : C.muted });
+
+  const teamBar = (y, lineup, team, crestUri, fallback) => {
+    const color = hexColor(lineup.team.colors?.player?.primary, fallback);
+    return (
+      (crestUri ? `<image href="${crestUri}" x="48" y="${y - 26}" width="52" height="52" preserveAspectRatio="xMidYMid meet"/>` : '') +
+      `<circle cx="126" cy="${y}" r="10" fill="${color}" stroke="#fff" stroke-width="2"/>` +
+      text(148, y + 10, teamName(team), { size: 30, weight: 800, anchor: 'start', maxWidth: 700 }) +
+      (lineup.formation ? text(W - 48, y + 10, lineup.formation, { size: 28, weight: 800, color: C.gold, anchor: 'end' }) : '')
+    );
+  };
+
+  const PITCH_TOP = 200;
+  const PITCH_H = 1500;
+  body += teamBar(156, away, match.awayTeam, awayCrest, C.teal);
+  body += pitchLines(PITCH_TOP, PITCH_H);
+  body += pitchTeam(away, { top: PITCH_TOP, height: PITCH_H / 2, flip: true, fallback: C.teal });
+  body += pitchTeam(home, { top: PITCH_TOP + PITCH_H / 2, height: PITCH_H / 2, flip: false, fallback: C.gold });
+  let y = PITCH_TOP + PITCH_H + 56;
+  body += teamBar(y, home, match.homeTeam, homeCrest, C.gold);
+
+  // Запасні і тренери — двома колонками
+  y += 64;
+  const colX = [48, W / 2 + 12];
+  let maxY = y;
+  [home, away].forEach((lineup, k) => {
+    let cy = y;
+    body += text(colX[k], cy, `ЗАПАСНІ · ${teamName(k ? match.awayTeam : match.homeTeam)}`.toUpperCase(), { size: 18, weight: 800, color: C.gold, anchor: 'start', spacing: 2, maxWidth: W / 2 - 70 });
+    cy += 38;
+    for (const { player: p } of lineup.substitutes || []) {
+      body += text(colX[k], cy, `${p.number ?? ''}`.padStart(2, ' '), { size: 20, weight: 800, color: C.muted, anchor: 'start' });
+      body += text(colX[k] + 44, cy, p.name, { size: 20, weight: 600, anchor: 'start', maxWidth: W / 2 - 110 });
+      cy += 32;
+    }
+    if (lineup.coach?.name) {
+      cy += 10;
+      body += text(colX[k], cy, `Тренер: ${lineup.coach.name}`, { size: 20, weight: 600, color: C.muted, anchor: 'start', maxWidth: W / 2 - 70 });
+      cy += 32;
+    }
+    maxY = Math.max(maxY, cy);
+  });
+  return toPng(svgDoc(maxY + 60, body));
+}
+
+// ---------- ⭐ Мої команди ----------
+
+export async function renderFavoritesCard(teams) {
+  const crests = await Promise.all(teams.map((t) => loadCrest(t.crest)));
+  let body = listHeader('Мої команди', `${teams.length} з 5`);
+  const TILE_W = (W - 96 - 2 * 24) / 3;
+  const TILE_H = 230;
+  teams.forEach((t, i) => {
+    const x = 48 + (i % 3) * (TILE_W + 24);
+    const y = 130 + Math.floor(i / 3) * (TILE_H + 24);
+    const cx = x + TILE_W / 2;
+    body += `<rect x="${x}" y="${y}" width="${TILE_W}" height="${TILE_H}" rx="22" fill="#fff" opacity="0.06"/>`;
+    body += `<rect x="${x}" y="${y}" width="${TILE_W}" height="${TILE_H}" rx="22" fill="none" stroke="${C.gold}" stroke-opacity="0.35" stroke-width="2"/>`;
+    body += crest(cx, y + 92, 110, crests[i], t);
+    body += text(cx, y + 196, teamName(t), { size: 26, weight: 800, maxWidth: TILE_W - 24 });
+  });
+  const rows = Math.ceil(teams.length / 3);
+  const y = 130 + rows * (TILE_H + 24) + 20;
+  body += text(W / 2, y + 10, 'нагадування · склади · голи · фінальний рахунок', { size: 22, weight: 600, color: C.gold });
+  return toPng(svgDoc(y + 80, body));
+}
+
+// ---------- 🏆 Таблиця прогнозистів ----------
+
+export async function renderLeaderboardCard(rows) {
+  const list = rows.slice(0, 15);
+  const ROW = 66;
+  let body = listHeader('Таблиця прогнозистів', 'гра «Вгадай рахунок»');
+  const head = 150;
+  const COLS = [['ТОЧНІ', 760], ['ВГАДАНІ', 890], ['МАТЧІ', 1010], ['ОЧКИ', 1120]];
+  for (const [label, x] of COLS) body += text(x, head, label, { size: 18, weight: 800, color: label === 'ОЧКИ' ? C.gold : C.muted, spacing: 1 });
+  list.forEach((r, i) => {
+    const y = head + 20 + i * ROW;
+    const mid = y + ROW / 2;
+    if (i % 2 === 0) body += `<rect x="40" y="${y}" width="${W - 80}" height="${ROW}" rx="14" fill="#fff" opacity="0.045"/>`;
+    body += i < 3
+      ? `<circle cx="88" cy="${mid}" r="20" fill="${PODIUM[i]}"/>` + text(88, mid + 8, i + 1, { size: 22, weight: 800, color: '#1a1a1a' })
+      : text(88, mid + 8, i + 1, { size: 24, weight: 800, color: C.muted });
+    body += text(136, mid + 9, r.name, { size: 26, weight: 700, anchor: 'start', maxWidth: 540 });
+    body += text(760, mid + 9, r.exact, { size: 24, weight: 700, color: C.white });
+    body += text(890, mid + 9, r.outcome, { size: 24, weight: 700, color: C.white });
+    body += text(1010, mid + 9, r.played, { size: 24, weight: 600, color: C.muted });
+    body += text(1120, mid + 11, r.points, { size: 32, weight: 800, color: C.gold });
+  });
+  return toPng(svgDoc(head + 20 + list.length * ROW + 70, body));
 }

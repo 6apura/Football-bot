@@ -35,7 +35,22 @@ import {
 } from './format.js';
 import { compareTeams } from './compare.js';
 import { getTeamLineup, getTeamDetails } from './lineups.js';
-import { renderMatchCard, renderCompareCard, renderStandingsCard, renderLeaguesMenu, MENU_LEAGUES, renderTeamCard, renderWelcomeCard } from './cards.js';
+import {
+  renderMatchCard,
+  renderCompareCard,
+  renderStandingsCard,
+  renderLeaguesMenu,
+  MENU_LEAGUES,
+  renderTeamCard,
+  renderWelcomeCard,
+  renderFixturesCard,
+  renderLiveCard,
+  renderScorersCard,
+  renderSquadCard,
+  renderLineupCard,
+  renderFavoritesCard,
+  renderLeaderboardCard,
+} from './cards.js';
 import {
   getFavorites,
   toggleFavorite,
@@ -168,13 +183,43 @@ function teamKeyboard(teamId, current, chatId) {
     .primary();
 }
 
+// ---------- Картинки замість тексту ----------
+// Майже всі екрани бот надсилає картинкою (див. cards.js) з коротким підписом і кнопками.
+// Якщо намалювати не вдалося — надсилаємо той самий екран текстом, як раніше
+async function replyVisual(ctx, { render, caption, text, reply_markup }) {
+  let png;
+  try {
+    await ctx.replyWithChatAction('upload_photo');
+    png = await render();
+  } catch (error) {
+    console.error('Не вдалося намалювати картку:', error.message);
+    return ctx.reply(await text(), { parse_mode: 'HTML', reply_markup });
+  }
+  return ctx.replyWithPhoto(new InputFile(png, 'card.png'), { caption, parse_mode: 'HTML', reply_markup });
+}
+
 // ---------- Ліги ----------
 
+// Кожна дія: дані → картинка, підпис, текстовий запасний варіант
 const actions = {
-  tabletext: async (code) => formatStandings(LEAGUES[code], await getStandings(code)),
-  scorers: async (code) => formatScorers(LEAGUES[code], await getScorers(code)),
-  next: async (code) => formatUpcoming(LEAGUES[code], await getUpcomingMatches(code)),
-  results: async (code) => formatResults(LEAGUES[code], await getRecentResults(code)),
+  scorers: {
+    load: getScorers,
+    render: (code, scorers) => renderScorersCard({ leagueName: LEAGUES[code], scorers }),
+    caption: '👟 бомбардири',
+    text: (code, scorers) => formatScorers(LEAGUES[code], scorers),
+  },
+  next: {
+    load: getUpcomingMatches,
+    render: (code, matches) => renderFixturesCard({ leagueName: LEAGUES[code], matches, mode: 'next' }),
+    caption: '📅 найближчі матчі',
+    text: (code, matches) => formatUpcoming(LEAGUES[code], matches),
+  },
+  results: {
+    load: getRecentResults,
+    render: (code, matches) => renderFixturesCard({ leagueName: LEAGUES[code], matches, mode: 'results' }),
+    caption: '🏁 результати',
+    text: (code, matches) => formatResults(LEAGUES[code], matches),
+  },
 };
 
 // ---------- /start і /help ----------
@@ -270,8 +315,19 @@ bot.callbackQuery(/^(tabletext|scorers|next|results):(\w+)$/, async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Завантажую...' });
 
   try {
-    const text = await actions[action](code);
-    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: actionsKeyboard(code) });
+    // «📝 Таблиця текстом» — свідомо текстом
+    if (action === 'tabletext') {
+      const text = formatStandings(LEAGUES[code], await getStandings(code));
+      return await ctx.reply(text, { parse_mode: 'HTML', reply_markup: actionsKeyboard(code) });
+    }
+    const a = actions[action];
+    const data = await a.load(code);
+    await replyVisual(ctx, {
+      render: () => a.render(code, data),
+      caption: `<b>${LEAGUES[code]}</b> · ${a.caption}`,
+      text: () => a.text(code, data),
+      reply_markup: actionsKeyboard(code),
+    });
   } catch (error) {
     console.error(error);
     await ctx.reply(`❌ ${error.message}`, { reply_markup: actionsKeyboard(code) });
@@ -282,9 +338,14 @@ bot.callbackQuery(/^(tabletext|scorers|next|results):(\w+)$/, async (ctx) => {
 
 async function sendLive(ctx) {
   try {
-    const text = formatLive(await getLiveMatches());
-    const keyboard = new InlineKeyboard().text('🔄 Оновити', 'live').text('🏠 Усі ліги', 'menu');
-    await ctx.reply(text, { parse_mode: 'HTML', reply_markup: keyboard });
+    const live = await getLiveMatches();
+    const count = live.matches.length;
+    await replyVisual(ctx, {
+      render: () => renderLiveCard(live),
+      caption: count ? `🔴 <b>Live</b> · матчів зараз: ${count}` : '🔴 <b>Live</b> · зараз матчів немає',
+      text: () => formatLive(live),
+      reply_markup: new InlineKeyboard().text('🔄 Оновити', 'live').success().text('🏠 Усі ліги', 'menu').primary(),
+    });
   } catch (error) {
     console.error(error);
     await ctx.reply(`❌ ${error.message}`);
@@ -320,8 +381,10 @@ async function sendTeamCard(ctx, team) {
 
 async function sendSquad(ctx, team) {
   const full = await getSquad(team.id);
-  await ctx.reply(formatSquad(full), {
-    parse_mode: 'HTML',
+  await replyVisual(ctx, {
+    render: () => renderSquadCard(full),
+    caption: `👥 <b>${escapeHtml(full.name)}</b> · склад команди`,
+    text: () => formatSquad(full),
     reply_markup: teamKeyboard(team.id, 'squad', ctx.chat.id),
   });
 }
@@ -334,6 +397,16 @@ async function sendLineup(ctx, team) {
   if (data.match && data.lineups.length === 0 && !data.notFound) {
     keyboard.row().text('🔄 Перевірити ще раз', `lineup:${team.id}`);
   }
+  if (data.match && data.lineups.length >= 2) {
+    const { homeTeam, awayTeam } = data.match;
+    return replyVisual(ctx, {
+      render: () => renderLineupCard(data),
+      caption: `📋 <b>${escapeHtml(homeTeam.shortName || homeTeam.name)} — ${escapeHtml(awayTeam.shortName || awayTeam.name)}</b> · склади`,
+      text: () => formatLineup(team, data),
+      reply_markup: keyboard,
+    });
+  }
+  // Складів ще немає — коротке текстове пояснення
   await ctx.reply(formatLineup(team, data), { parse_mode: 'HTML', reply_markup: keyboard });
 }
 
@@ -422,8 +495,14 @@ async function sendFavorites(ctx) {
   const teams = ids.map((id) => all.find((t) => t.id === id)).filter(Boolean);
   const keyboard = new InlineKeyboard();
   for (const t of teams) keyboard.text(`🛡 ${t.shortName || t.name}`, `card:${t.id}`).row();
-  keyboard.text('➕ Додати команду', 'search');
-  await ctx.reply(formatFavorites(teams), { parse_mode: 'HTML', reply_markup: keyboard });
+  keyboard.text('➕ Додати команду', 'search').success();
+  if (!teams.length) return ctx.reply(formatFavorites(teams), { parse_mode: 'HTML', reply_markup: keyboard });
+  await replyVisual(ctx, {
+    render: () => renderFavoritesCard(teams),
+    caption: '⭐ <b>Мої команди</b> · натисни на команду, щоб відкрити картку\n⚙️ Що й коли надсилати — у Налаштуваннях',
+    text: () => formatFavorites(teams),
+    reply_markup: keyboard,
+  });
 }
 
 bot.command('favorites', sendFavorites);
@@ -519,9 +598,14 @@ async function savePrediction(ctx, match, text) {
 }
 
 async function sendLeaderboard(ctx) {
-  await ctx.reply(formatLeaderboard(leaderboard(ctx.chat.id)), {
-    parse_mode: 'HTML',
-    reply_markup: new InlineKeyboard().text('🎯 Зробити прогноз', 'predict'),
+  const rows = leaderboard(ctx.chat.id);
+  const reply_markup = new InlineKeyboard().text('🎯 Зробити прогноз', 'predict').success();
+  if (!rows.length) return ctx.reply(formatLeaderboard(rows), { parse_mode: 'HTML', reply_markup });
+  await replyVisual(ctx, {
+    render: () => renderLeaderboardCard(rows),
+    caption: '🏆 <b>Таблиця прогнозистів</b> · 🎯 точний рахунок — 3 очки, ✅ результат — 1',
+    text: () => formatLeaderboard(rows),
+    reply_markup,
   });
 }
 
