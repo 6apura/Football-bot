@@ -11,6 +11,7 @@
     "node": ">=22"
   },
   "dependencies": {
+    "@grammyjs/runner": "^2.0.3",
     "@resvg/resvg-wasm": "^2.6.2",
     "dotenv": "^16.4.5",
     "grammy": "^1.30.0"

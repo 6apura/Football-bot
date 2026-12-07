@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { Bot, InlineKeyboard, InputFile, Keyboard } from 'grammy';
+import { run, sequentialize } from '@grammyjs/runner';
 import {
   LEAGUES,
   getStandings,
@@ -56,6 +57,10 @@ const bot = new Bot(process.env.BOT_TOKEN);
 
 // Кожне оновлення обробляємо в часовому поясі цього чату (див. settings.js).
 // В inline-режимі чату немає — беремо налаштування особистого чату користувача
+// Повідомлення обробляються паралельно (див. запуск унизу), але в межах одного чату — по черзі,
+// щоб відповіді не перемішались. Повільний запит в одному чаті не гальмує інші
+bot.use(sequentialize((ctx) => (ctx.chat?.id ?? ctx.from?.id)?.toString()));
+
 bot.use((ctx, next) => withChat(ctx.chat?.id ?? ctx.from?.id, next));
 
 function escapeHtml(text) {
@@ -818,26 +823,32 @@ await safely('опис', () => bot.api.setMyDescription(
     'Натисни «Почати» 👇'
 ));
 
-// Хостинг перед оновленням надсилає SIGTERM — акуратно зупиняємось,
-// щоб новий запуск не конфліктував зі старим за повідомлення
-process.once('SIGTERM', () => bot.stop());
-process.once('SIGINT', () => bot.stop());
-
+// Запуск через grammY runner: оновлення обробляються паралельно.
+// (Звичайний bot.start() обробляє їх строго по одному — і після деплою, поки бот
+// довантажує дані TheSportsDB, усі чати чекали на один повільний запит.)
+//
 // Під час оновлення на хостингу стара копія ще кілька секунд працює, і Telegram
-// відповідає новій 409 Conflict. Не падаємо, а чекаємо і пробуємо знову
+// відповідає новій 409 Conflict — runner тоді зупиняється. Не падаємо, а чекаємо і пробуємо знову
+let runner = null;
 let stopping = false;
-process.once('SIGTERM', () => (stopping = true));
-process.once('SIGINT', () => (stopping = true));
+
+// Хостинг перед оновленням надсилає SIGTERM — акуратно зупиняємось
+function shutdown() {
+  stopping = true;
+  if (runner?.isRunning()) runner.stop();
+}
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);
 
 async function startPolling() {
   for (let attempt = 1; !stopping; attempt++) {
     try {
-      await bot.start({
-        allowed_updates: ['message', 'callback_query', 'inline_query'],
-        onStart: () => console.log('✅ Бот запущений! Напиши йому /start у Telegram'),
-      });
-      return; // bot.stop() — нормальна зупинка
+      runner = run(bot, { runner: { fetch: { allowed_updates: ['message', 'callback_query', 'inline_query'] } } });
+      if (attempt === 1 || runner.isRunning()) console.log('✅ Бот запущений! Напиши йому /start у Telegram');
+      await runner.task();
+      if (stopping) return; // нормальна зупинка
     } catch (error) {
+      if (stopping) return;
       const wait = Math.min(5 * attempt, 30);
       console.error(`Бот не зміг стартувати (${error.message}), повтор через ${wait} с`);
       await new Promise((r) => setTimeout(r, wait * 1000));
