@@ -177,6 +177,18 @@ export function hotInfo(item) {
   return score >= 3 ? { tag: type[0], score, star, ukrainian } : null;
 }
 
+// Чи є у статті фото для прев'ю (og:image). Нічого не завантажуємо — лише перевіряємо
+async function articleImage(url) {
+  try {
+    const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (football-news-bot)' }, signal: AbortSignal.timeout(10000) });
+    if (!response.ok) return null;
+    const html = await response.text();
+    return html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)/i)?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
 // Фото гравця з TheSportsDB (не чекаємо довше 20 с — без фото теж гарно)
 async function playerPhoto(latin) {
   if (!latin) return null;
@@ -346,6 +358,20 @@ export function startNews(bot) {
 
     state.seenNews = [best.link, ...(state.seenNews || [])].slice(0, 300); // і в добірку вже не потрапить
     save();
+    const tags = ['#гаряче', best.hot.ukrainian ? '#українці' : null, best.hot.tag === 'ТРАНСФЕР' ? '#трансфери' : null].filter(Boolean);
+    const body =
+      (best.description ? `${escape(best.description.slice(0, 600))}\n\n` : '') +
+      `<a href="${escape(best.link)}">Читати на ${RSS_SOURCE}</a> · ${tags.join(' ')}`;
+
+    // Є фото в статті — публікуємо з великим прев'ю посилання: Telegram сам покаже фото
+    // статті над текстом разом із назвою сайту (фото лишається за першоджерелом)
+    if (await articleImage(best.link)) {
+      const text = `🔥 <b>ГАРЯЧЕ · ${best.hot.tag}</b>\n\n<b>${escape(best.title)}</b>\n\n${body}`;
+      await postText(text, { url: best.link, prefer_large_media: true, show_above_text: true }, channels);
+      return true;
+    }
+
+    // Фото в статті немає — наша картка з фото гравця
     const time = new Date(best.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
     const png = await renderHotCard({
       title: best.title,
@@ -355,13 +381,18 @@ export function startNews(bot) {
       source: RSS_SOURCE,
       photoUrl: await playerPhoto(best.hot.star),
     });
-    const tags = ['#гаряче', best.hot.ukrainian ? '#українці' : null, best.hot.tag === 'ТРАНСФЕР' ? '#трансфери' : null].filter(Boolean);
-    const caption =
-      `🔥 <b>${escape(best.title)}</b>\n\n` +
-      (best.description ? `${escape(best.description.slice(0, 600))}\n\n` : '') +
-      `<a href="${escape(best.link)}">Читати на ${RSS_SOURCE}</a> · ${tags.join(' ')}`;
-    await postPhoto(png, caption, channels);
+    await postPhoto(png, `🔥 <b>${escape(best.title)}</b>\n\n${body}`, channels);
     return true;
+  }
+
+  async function postText(text, link_preview_options, channels = getChannels()) {
+    for (const channel of channels) {
+      try {
+        await bot.api.sendMessage(channel.id, text, { parse_mode: 'HTML', link_preview_options });
+      } catch (error) {
+        handleError(channel, error);
+      }
+    }
   }
 
   let running = false;
