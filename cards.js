@@ -1127,10 +1127,10 @@ export async function renderFavoritesCard(teams) {
 
 // ---------- 🏆 Таблиця прогнозистів ----------
 
-export async function renderLeaderboardCard(rows) {
+export async function renderLeaderboardCard(rows, { title = 'Таблиця прогнозистів', subtitle = 'гра «Вгадай рахунок»' } = {}) {
   const list = rows.slice(0, 15);
   const ROW = 66;
-  let body = listHeader('Таблиця прогнозистів', 'гра «Вгадай рахунок»');
+  let body = listHeader(title, subtitle);
   const head = 150;
   const COLS = [['ТОЧНІ', 760], ['ВГАДАНІ', 890], ['МАТЧІ', 1010], ['ОЧКИ', 1120]];
   for (const [label, x] of COLS) body += text(x, head, label, { size: 18, weight: 800, color: label === 'ОЧКИ' ? C.gold : C.muted, spacing: 1 });
@@ -1695,4 +1695,100 @@ export async function renderUkrainiansCard({ rows, weekLabel }) {
     y += 40;
   }
   return toPng(svgDoc(y + 60, body));
+}
+
+// ---------- 🌙 Підсумки дня (для каналу) ----------
+
+// sections: [[назва розділу, матч, примітка]] — розділи з однаковою назвою йдуть разом
+export async function renderDaySummaryCard({ dateLabel, matches, goals, sections }) {
+  const crests = await crestPairs(sections.map(([, m]) => m));
+  let body =
+    text(48, 82, 'ПІДСУМКИ ДНЯ', { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
+    text(W - 48, 82, dateLabel, { size: 22, weight: 500, color: C.muted, anchor: 'end', maxWidth: 600 });
+
+  // Три плитки з цифрами
+  const tiles = [['МАТЧІВ', matches], ['ГОЛІВ', goals], ['У СЕРЕДНЬОМУ', matches ? (goals / matches).toFixed(1) : '0']];
+  const TW = (W - 96 - 2 * 24) / 3;
+  tiles.forEach(([label, value], i) => {
+    const x = 48 + i * (TW + 24);
+    body += `<rect x="${x}" y="120" width="${TW}" height="120" rx="20" fill="#fff" opacity="0.06"/>`;
+    body += text(x + TW / 2, 192, value, { size: 52, weight: 800, color: i === 1 ? C.gold : C.white });
+    body += text(x + TW / 2, 224, label, { size: 16, weight: 800, color: C.muted, spacing: 2 });
+  });
+
+  let y = 290;
+  let last = null;
+  sections.forEach(([title, m, note], i) => {
+    if (title !== last) {
+      if (last) y += 34;
+      body += sectionTitle(y, title);
+      y += 36;
+      last = title;
+    }
+    body += matchRow(y, m, crests[i], {
+      center: 'rgba(255,255,255,0.14)',
+      centerColor: C.white,
+      centerText: `${m.score.fullTime.home ?? 0} : ${m.score.fullTime.away ?? 0}`,
+      note: note || '',
+    });
+    y += 74;
+  });
+  if (!sections.length) {
+    body += text(W / 2, y + 20, 'Спокійний день — без сенсацій і розгромів', { size: 24, weight: 600, color: C.muted });
+    y += 50;
+  }
+  return toPng(svgDoc(y + 60, body));
+}
+
+// ---------- 👤 vs 👤 Порівняння гравців ----------
+
+// a, b: { player (TheSportsDB), team, stats: [{league, goals, assists}], position, country }
+export async function renderPlayerCompareCard(a, b) {
+  const H = 860;
+  const [photoA, photoB, crestA, crestB] = await Promise.all([
+    loadCrest(a.player.strCutout || a.player.strRender || a.player.strThumb),
+    loadCrest(b.player.strCutout || b.player.strRender || b.player.strThumb),
+    loadCrest(a.team?.crest),
+    loadCrest(b.team?.crest),
+  ]);
+  const sum = (p, k) => p.stats.reduce((s, x) => s + (x[k] || 0), 0);
+  const age = (p) => (p.player.dateBorn ? ageOf({ dateOfBirth: p.player.dateBorn }) : null);
+  const height = (p) => (parseFloat(p.player.strHeight) > 1 ? parseFloat(p.player.strHeight) : null);
+
+  let body = `<defs><radialGradient id="spot" cx="0.5" cy="0.45" r="0.6"><stop offset="0" stop-color="#fff" stop-opacity="0.2"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>`;
+  const side = (p, photo, teamCrest, cx) => {
+    let s = `<rect x="${cx - 200}" y="40" width="400" height="330" rx="24" fill="url(#spot)"/>`;
+    if (photo) s += `<image href="${photo}" x="${cx - 170}" y="50" width="340" height="320" preserveAspectRatio="xMidYMax meet"/>`;
+    else s += text(cx, 260, (p.player.strPlayer || '?').slice(0, 1), { size: 150, weight: 800, color: C.gold });
+    s += text(cx, 418, p.player.strPlayer, { size: 36, weight: 800, maxWidth: 480 });
+    const club = p.team?.name || p.player.strTeam || '';
+    if (teamCrest) s += `<image href="${teamCrest}" x="${cx - 16}" y="436" width="32" height="32" preserveAspectRatio="xMidYMid meet"/>`;
+    s += text(cx, teamCrest ? 496 : 458, club, { size: 22, weight: 700, color: C.gold, maxWidth: 480 });
+    return s;
+  };
+  body += side(a, photoA, crestA, 300) + side(b, photoB, crestB, 900);
+  body += `<circle cx="${W / 2}" cy="220" r="44" fill="${C.gold}"/>` + text(W / 2, 234, 'VS', { size: 36, weight: 800, color: '#1a1a1a' });
+
+  // Рядки порівняння: ліве значення · назва · праве значення; краще — золотим
+  const rows = [
+    ['ГОЛИ', sum(a, 'goals'), sum(b, 'goals'), true],
+    ['АСИСТИ', sum(a, 'assists'), sum(b, 'assists'), true],
+    ['ГОЛ + ПАС', sum(a, 'goals') + sum(a, 'assists'), sum(b, 'goals') + sum(b, 'assists'), true],
+    ['ВІК', age(a), age(b), false],
+    ['ЗРІСТ', height(a), height(b), false],
+    ['ПОЗИЦІЯ', a.position, b.position, false],
+    ['КРАЇНА', a.country, b.country, false],
+  ].filter(([, x, y]) => x != null || y != null);
+  let y = 530;
+  for (const [label, x, z, higherBetter] of rows) {
+    const fmt = (v) => (v == null || v === '' ? '—' : label === 'ЗРІСТ' ? `${v.toFixed(2)} м` : String(v));
+    const better = higherBetter && typeof x === 'number' && typeof z === 'number' && x !== z ? (x > z ? 'a' : 'b') : null;
+    body += `<rect x="40" y="${y}" width="${W - 80}" height="56" rx="14" fill="#fff" opacity="0.05"/>`;
+    body += text(W / 2, y + 36, label, { size: 18, weight: 800, color: C.muted, spacing: 2 });
+    body += text(300, y + 38, fmt(x), { size: 26, weight: 800, color: better === 'a' ? C.gold : C.white, maxWidth: 380 });
+    body += text(900, y + 38, fmt(z), { size: 26, weight: 800, color: better === 'b' ? C.gold : C.white, maxWidth: 380 });
+    y += 64;
+  }
+  body += text(W / 2, y + 24, 'голи й асисти — топ-ліги, поточний сезон', { size: 18, weight: 500, color: C.muted });
+  return toPng(svgDoc(Math.max(H, y + 90), body));
 }

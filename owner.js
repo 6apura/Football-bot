@@ -4,7 +4,7 @@
 // Помилки: перехоплюємо console.error, групуємо однакові і надсилаємо пачкою
 // не частіше ніж раз на хвилину; та сама помилка — не частіше ніж раз на годину.
 
-import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats } from './db.js';
+import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats, donationsTotal } from './db.js';
 import { budgetLeft } from './lineups.js';
 
 const MINUTE = 60 * 1000;
@@ -151,7 +151,8 @@ export async function statsText(bot) {
     `⭐ Чатів з улюбленими командами: ${favChats}\n` +
     `🎯 Прогнозистів: ${players} · відкритих прогнозів: ${openPredictions}\n\n` +
     `📣 <b>Канали:</b>\n${channelLines.join('\n') || '   немає'}\n` +
-    `   сьогодні: 🔥 ${counted('hotDay', news.hotCount)}/5 · ⚽ ${counted('goalDay', news.goalCount)}/15 · 🏁 ${counted('bigDay', news.bigCount)}/6\n\n` +
+    `   сьогодні: 🔥 ${counted('hotDay', news.hotCount)}/5 · ⚽ ${counted('goalDay', news.goalCount)}/15 · 🏁 ${counted('bigDay', news.bigCount)}/6 · 🗳 ${counted('pollDay', news.pollCount)}/6\n\n` +
+    (donationsTotal().count ? `⭐ <b>Донати:</b> ${donationsTotal().count} · ${donationsTotal().stars} зірок\n\n` : '') +
     (top.length ? `🔝 <b>Найпопулярніше:</b>\n${top.join('\n')}\n\n` : '') +
     `🔌 API-Football: лишилось ${budgetLeft()}/100 на сьогодні\n` +
     `⏱ Працює: ${uptime(now - startedAt)} · 💾 ${mb} МБ` +

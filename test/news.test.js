@@ -29,7 +29,7 @@ test('RSS: українські місяці, CDATA, сутності, джер�
   assert.equal(b.time, Date.parse('2026-12-08T20:10:00Z'));
 });
 
-test('Добірка: без ставок, трансляцій і старого; українці першими; максимум 5', () => {
+test('Добірка: без ставок, трансляцій і старого; українці першими; максимум 3', () => {
   const items = [
     item('Ліверпуль готовий відпустити Мамардашвілі'),
     item('Арсенал — Реал: цікаві варіанти ставок'),
@@ -43,7 +43,7 @@ test('Добірка: без ставок, трансляцій і старог�
     item('Артета — про Моурінью'),
   ];
   const picked = pickNews(items, {}, now);
-  assert.equal(picked.length, 5);
+  assert.equal(picked.length, 3);
   assert.equal(picked[0].title, 'Довбик забив за Рому');
   assert.ok(picked[0].ukrainian);
   for (const n of picked) assert.doesNotMatch(n.title, /ставок|онлайн|Прогноз|Стара/);

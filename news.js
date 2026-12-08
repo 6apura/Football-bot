@@ -8,27 +8,31 @@
 //   🔥 одразу — гарячі новини про футболістів (трансфер, травма, контракт…) українців і зірок, до 5 на день
 //   📰 11:00, 14:00, 17:00, 20:00, 22:00 — добірка з 5 свіжих новин football.ua і sport.ua (про українців — першими)
 //
-// Час — київський. Уночі (01:00–09:00) нічого не публікуємо, щоб не будити підписників.
+// Час — каналу (CHANNEL_TZ, типово Прага). Уночі (01:00–09:00) нічого не публікуємо, щоб не будити підписників.
+// Під постами — кнопки-посилання в бота (таблиця, гравець, підтримати), щоб читачі переходили в бот.
 // Пости однакові для всіх каналів: картинку малюємо раз, далі шлемо її file_id.
 
-import { InputFile, InputMediaBuilder } from 'grammy';
+import { InputFile, InputMediaBuilder, InlineKeyboard } from 'grammy';
 import { getMatchesAround, getMatchdayMatches, getStandings, LEAGUES } from './football.js';
 import { getMatchEvents, budgetLeft } from './lineups.js';
-import { renderDigestCard, renderMatchCard, renderStandingsCard, renderNewsCard, renderHotCard, renderUkrainiansCard } from './cards.js';
+import { renderDigestCard, renderMatchCard, renderStandingsCard, renderNewsCard, renderHotCard, renderUkrainiansCard, renderDaySummaryCard } from './cards.js';
 import { collectDay, weekKey, weekSummary } from './ukrainians.js';
 import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
 import { getChannels, removeChannel, newsState, save } from './db.js';
-import { withTz } from './settings.js';
+import { withTz, cityOf } from './settings.js';
 
-const TZ = 'Europe/Kyiv';
+const TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
+const CITY = cityOf(TZ);
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
 const MORNING_HOUR = 9;
-const NEWS_HOURS = [11, 14, 17, 20, 22];
+const NEWS_HOURS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]; // щогодини
 const MAX_BIG_RESULTS = 6; // топ-матчів на день окремими постами (решта — у ранковому підсумку)
-const NEWS_PER_POST = 5;
+const NEWS_PER_POST = 3;
+const MAX_POLLS = 6; // опитувань «хто переможе?» на день
+const SUMMARY = { hour: 23, minute: 30 }; // підсумок дня
 const MAX_GOALS = 15; // голів топ-матчів на день
 const GOAL_RESERVE = 40; // автора гола шукаємо, лише поки запитів API-Football вдосталь
 const UA_COLLECT_HOUR = 8; // збираємо вчорашню статистику українців
@@ -86,7 +90,12 @@ function points(n) {
   const word = d === 1 && dd !== 11 ? 'очко' : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? 'очки' : 'очок';
   return `${n} ${word}`;
 }
-const cleanLeague = (code) => (LEAGUES[code] || '').replace(/^[^\p{L}]+/u, '');
+// 1 гол, 2 голи, 5 голів
+export function plural(n, [one, few, many]) {
+  const [d, dd] = [n % 10, n % 100];
+  return `${n} ${d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many}`;
+}
+const cleanLeague =(code) => (LEAGUES[code] || '').replace(/^[^\p{L}]+/u, '');
 
 // ---------- Новини з RSS ----------
 
@@ -323,11 +332,28 @@ export function startNews(bot) {
     }
   }
 
-  async function postPhoto(png, caption, channels = getChannels()) {
+  // Кнопки-посилання під постом: відкривають бот одразу на потрібному екрані (/start з параметром)
+  const username = () => {
+    try {
+      return bot.botInfo.username;
+    } catch {
+      return 'futbol_table_bot'; // бот ще не стартував
+    }
+  };
+  const deepLink = (payload) => `https://t.me/${username()}?start=${payload}`;
+  function buttons(extra = []) {
+    const keyboard = new InlineKeyboard();
+    for (const [label, payload] of extra) keyboard.url(label, deepLink(payload));
+    if (extra.length) keyboard.row();
+    return keyboard.url('🤖 Відкрити бота', deepLink('channel')).url('⭐ Підтримати', deepLink('donate'));
+  }
+  const tableButton = (m) => (TABLE_LEAGUES.has(m.competition?.code) ? [['📊 Таблиця', `table_${m.competition.code}`]] : []);
+
+  async function postPhoto(png, caption, channels = getChannels(), reply_markup = buttons()) {
     let photo = new InputFile(png, 'post.png');
     for (const channel of channels) {
       try {
-        const message = await bot.api.sendPhoto(channel.id, photo, { caption, parse_mode: 'HTML' });
+        const message = await bot.api.sendPhoto(channel.id, photo, { caption, parse_mode: 'HTML', reply_markup });
         photo = message.photo.at(-1).file_id;
       } catch (error) {
         handleError(channel, error);
@@ -374,7 +400,7 @@ export function startNews(bot) {
     if (!pngs.length) return false;
 
     const parts = [];
-    if (today) parts.push('📅 Матчі сьогодні (час київський)');
+    if (today) parts.push(`📅 Матчі сьогодні (час: ${CITY})`);
     if (finished.length) parts.push(`🏁 Учорашні результати: ${finished.length}`);
     await postAlbum(pngs, `☀️ <b>Доброго ранку!</b>\n${parts.join('\n')}\n\n#анонс #результати`, channels);
     return true;
@@ -389,7 +415,7 @@ export function startNews(bot) {
     if (uaGoals.length) caption += `\n\n🇺🇦 Гол українця: ${uaGoals.map((e) => `${minute(e)} ${escape(e.player.name)}`).join(', ')}`;
     const tags = ['#результати'];
     if (uaGoals.length || isUkrainianClub(m.homeTeam) || isUkrainianClub(m.awayTeam)) tags.push('#українці');
-    await postPhoto(png, `${caption}\n\n${tags.join(' ')}`);
+    await postPhoto(png, `${caption}\n\n${tags.join(' ')}`, undefined, buttons(tableButton(m)));
   }
 
   // 📊 Тур зіграно — таблиця
@@ -402,7 +428,7 @@ export function startNews(bot) {
       `📊 <b>${escape(cleanLeague(code))}</b> · таблиця після ${matchday}-го туру\n` +
       `🥇 Лідер — ${escape(name(leader.team))}, ${points(leader.points)}\n\n#таблиця` +
       (code === 'UPL' ? ' #українці' : '');
-    await postPhoto(png, caption);
+    await postPhoto(png, caption, undefined, buttons([['⚽ Бомбардири й розклад', `table_${code}`]]));
   }
 
   // ⚽ Гол у топ-матчі
@@ -417,7 +443,7 @@ export function startNews(bot) {
     if (goals.length) caption += '\n' + goals.map((g) => escape(goalNote(g))).join('\n');
     if (ua) caption += '\n\n🇺🇦 Забив українець!';
     caption += `\n\n${escape(m.competition?.name || '')} · #live${ua ? ' #українці' : ''}`;
-    await postPhoto(png, caption);
+    await postPhoto(png, caption, undefined, buttons(tableButton(m)));
   }
 
   // 🇺🇦 Підсумок тижня українців
@@ -442,7 +468,7 @@ export function startNews(bot) {
   // 📰 Добірка новин
   async function postNews(state, channels) {
     const picked = pickNews(await fetchNews(), state);
-    if (picked.length < 3) return false; // мало нового — краще пропустити
+    if (picked.length < 2) return false; // мало нового — краще пропустити
     const png = await renderNewsCard({
       items: picked.map((n) => ({ title: n.title, ukrainian: n.ukrainian, source: n.source, time: new Date(n.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }) })),
       source: [...new Set(picked.map((n) => n.source))].join(' · '),
@@ -467,6 +493,7 @@ export function startNews(bot) {
     remember(state, [best]); // і в добірку вже не потрапить (з жодного сайту)
     save();
     const tags = ['#гаряче', best.hot.ukrainian ? '#українці' : null, best.hot.tag === 'ТРАНСФЕР' ? '#трансфери' : null].filter(Boolean);
+    const keyboard = buttons(best.hot.star ? [['👤 Картка гравця', `player_${best.hot.star.replace(/[^A-Za-z]+/g, '_')}`]] : []);
     const body =
       (best.description ? `${escape(best.description.slice(0, 600))}\n\n` : '') +
       `<a href="${escape(best.link)}">Читати на ${best.source}</a> · ${tags.join(' ')}`;
@@ -475,7 +502,7 @@ export function startNews(bot) {
     // статті над текстом разом із назвою сайту (фото лишається за першоджерелом)
     if (await articleImage(best.link)) {
       const text = `🔥 <b>ГАРЯЧЕ · ${best.hot.tag}</b>\n\n<b>${escape(best.title)}</b>\n\n${body}`;
-      await postText(text, { url: best.link, prefer_large_media: true, show_above_text: true }, channels);
+      await postText(text, { url: best.link, prefer_large_media: true, show_above_text: true }, channels, keyboard);
       return true;
     }
 
@@ -489,18 +516,103 @@ export function startNews(bot) {
       source: best.source,
       photoUrl: await playerPhoto(best.hot.star),
     });
-    await postPhoto(png, `🔥 <b>${escape(best.title)}</b>\n\n${body}`, channels);
+    await postPhoto(png, `🔥 <b>${escape(best.title)}</b>\n\n${body}`, channels, keyboard);
     return true;
   }
 
-  async function postText(text, link_preview_options, channels = getChannels()) {
+  async function postText(text, link_preview_options, channels = getChannels(), reply_markup = buttons()) {
     for (const channel of channels) {
       try {
-        await bot.api.sendMessage(channel.id, text, { parse_mode: 'HTML', link_preview_options });
+        await bot.api.sendMessage(channel.id, text, { parse_mode: 'HTML', link_preview_options, reply_markup });
       } catch (error) {
         handleError(channel, error);
       }
     }
+  }
+
+  // 🗳 Опитування «хто переможе?» за годину до топ-матчу
+  async function postPoll(m, state) {
+    const msgs = {};
+    const question = `⚽ ${name(m.homeTeam)} — ${name(m.awayTeam)}: хто переможе?`;
+    const options = [{ text: name(m.homeTeam) }, { text: 'Нічия' }, { text: name(m.awayTeam) }];
+    for (const channel of getChannels()) {
+      try {
+        const message = await bot.api.sendPoll(channel.id, question, options, { is_anonymous: true });
+        msgs[channel.id] = message.message_id;
+      } catch (error) {
+        handleError(channel, error);
+      }
+    }
+    state.polls[m.id] = { msgs, time: Date.now() };
+  }
+
+  // Після свистка: закриваємо опитування і пишемо, скільки підписників вгадали
+  async function closePoll(m, poll) {
+    const home = m.score.fullTime.home ?? 0;
+    const away = m.score.fullTime.away ?? 0;
+    const correct = home > away ? 0 : home === away ? 1 : 2;
+    const outcome = correct === 1 ? 'нічия' : `перемога ${name(correct === 0 ? m.homeTeam : m.awayTeam)}`;
+    for (const [channelId, messageId] of Object.entries(poll.msgs)) {
+      try {
+        const result = await bot.api.stopPoll(Number(channelId), messageId);
+        const total = result.total_voter_count;
+        if (!total) continue;
+        const pct = Math.round((result.options[correct].voter_count / total) * 100);
+        await bot.api.sendMessage(
+          Number(channelId),
+          `🗳 <b>${escape(scoreLine(m))}</b> — ${escape(outcome)}.\nВгадали <b>${pct}%</b> з вас (${plural(total, ['голос', 'голоси', 'голосів'])})`,
+          { parse_mode: 'HTML', reply_parameters: { message_id: messageId, allow_sending_without_reply: true } }
+        );
+      } catch (error) {
+        console.error('Опитування не закрилось:', error.description || error.message);
+      }
+    }
+  }
+
+  // 🌙 Підсумок дня: найрезультативніший матч, найбільша перемога, сенсація
+  async function postDaySummary(channels) {
+    const today = kyivDay();
+    const finished = (await getMatchesAround()).filter(
+      (m) => OUR_LEAGUES.has(m.competition?.code) && m.status === 'FINISHED' && kyivDay(m.utcDate) === today
+    );
+    if (finished.length < 3) return false;
+    const goals = (m) => (m.score.fullTime.home ?? 0) + (m.score.fullTime.away ?? 0);
+    const margin = (m) => Math.abs((m.score.fullTime.home ?? 0) - (m.score.fullTime.away ?? 0));
+    const total = finished.reduce((s, m) => s + goals(m), 0);
+
+    const sections = [];
+    const top = [...finished].sort((a, b) => goals(b) - goals(a))[0];
+    if (goals(top) >= 3) sections.push(['НАЙРЕЗУЛЬТАТИВНІШИЙ МАТЧ', top, plural(goals(top), ['гол', 'голи', 'голів'])]);
+    const big = [...finished].filter((m) => m !== top).sort((a, b) => margin(b) - margin(a))[0];
+    if (big && margin(big) >= 3) sections.push(['НАЙБІЛЬША ПЕРЕМОГА', big, `різниця ${margin(big)}`]);
+
+    // Сенсація: команда з низу таблиці обіграла когось значно вище (8+ місць)
+    let upset = null;
+    for (const m of finished) {
+      const code = m.competition.code;
+      if (!TABLE_LEAGUES.has(code) || code === 'CL' || margin(m) === 0) continue;
+      const table = await getStandings(code).catch(() => []);
+      const pos = (team) => table.find((r) => r.team.id === team.id)?.position;
+      const homeWon = m.score.fullTime.home > m.score.fullTime.away;
+      const [winner, loser] = homeWon ? [m.homeTeam, m.awayTeam] : [m.awayTeam, m.homeTeam];
+      const [pw, pl] = [pos(winner), pos(loser)];
+      if (pw && pl && pw - pl >= 8 && (!upset || pw - pl > upset.gap)) upset = { m, gap: pw - pl, note: `№${pw} обіграв №${pl}` };
+    }
+    if (upset) sections.push(['СЕНСАЦІЯ ДНЯ', upset.m, upset.note]);
+
+    const ua = finished.filter((m) => isUkrainianClub(m.homeTeam) || isUkrainianClub(m.awayTeam)).slice(0, 4);
+    for (const m of ua) sections.push(['УКРАЇНСЬКІ КЛУБИ', m, m.competition.name]);
+
+    const png = await withTz(TZ, () =>
+      renderDaySummaryCard({ dateLabel: dayLabel(Date.now()), matches: finished.length, goals: total, sections })
+    );
+    let caption = `🌙 <b>Підсумки дня</b> · ${plural(finished.length, ['матч', 'матчі', 'матчів'])}, ${plural(total, ['гол', 'голи', 'голів'])}\n`;
+    for (const [title, m, note] of sections.filter(([t]) => t !== 'УКРАЇНСЬКІ КЛУБИ')) {
+      caption += `\n${title === 'СЕНСАЦІЯ ДНЯ' ? '😱' : title === 'НАЙБІЛЬША ПЕРЕМОГА' ? '💪' : '🔥'} ${escape(scoreLine(m))} — ${escape(note)}`;
+    }
+    caption += '\n\n#підсумки';
+    await postPhoto(png, caption, channels);
+    return true;
   }
 
   let running = false;
@@ -626,6 +738,36 @@ export function startNews(bot) {
         }
       }
 
+      // 🗳 Опитування за ~годину до топ-матчу; після свистка — скільки вгадали
+      state.polls ??= {};
+      if (state.pollDay !== today) [state.pollDay, state.pollCount] = [today, 0];
+      for (const m of matches) {
+        const poll = state.polls[m.id];
+        if (poll) {
+          if (m.status === 'FINISHED' && !poll.closed) {
+            poll.closed = true;
+            save();
+            await closePoll(m, poll);
+          }
+          continue;
+        }
+        const left = Date.parse(m.utcDate) - now;
+        if (!channels.length || !isUpcoming(m) || !isBigMatch(m) || left > 75 * MINUTE || left < 20 * MINUTE) continue;
+        if (!awake(hour) || state.pollCount >= MAX_POLLS) continue;
+        state.pollCount++;
+        await postPoll(m, state);
+        save();
+      }
+      for (const [id, p] of Object.entries(state.polls)) if (now - p.time > 48 * HOUR) delete state.polls[id];
+
+      // 🌙 Підсумок дня о 23:30
+      const minuteNow = Number(new Date().toLocaleString('en-GB', { timeZone: TZ, minute: '2-digit' }));
+      if (channels.length && hour === SUMMARY.hour && minuteNow >= SUMMARY.minute && state.summaryDay !== today) {
+        state.summaryDay = today;
+        save();
+        await postDaySummary(channels);
+      }
+
       // 📰 Новини за розкладом
       const slot = `${today}:${hour}`;
       if (channels.length && NEWS_HOURS.includes(hour) && state.newsSlot !== slot) {
@@ -654,6 +796,7 @@ export function startNews(bot) {
     postResult,
     postGoal,
     postUkrainians,
+    postDaySummary,
     async postNow(channels) {
       const state = newsState();
       const results = [];

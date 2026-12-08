@@ -58,6 +58,7 @@ import {
   renderInfoCard,
   renderBracketCard,
   renderPlayerCard,
+  renderPlayerCompareCard,
 } from './cards.js';
 import {
   getFavorites,
@@ -73,8 +74,12 @@ import {
   MAX_CHANNELS,
   trackChat,
   setOwnerIfMissing,
+  weekOf,
+  weeklyDue,
+  markWeeklySent,
+  addDonation,
 } from './db.js';
-import { startAlerts, notifyStarted, statsText, isOwner } from './owner.js';
+import { startAlerts, notifyStarted, statsText, isOwner, ownerId } from './owner.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
 import { startNotifier } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
@@ -313,7 +318,25 @@ const actions = {
 // Банер однаковий для всіх — після першого надсилання беремо його за file_id
 let welcomeFileId = null;
 
+// Посилання з каналу: t.me/futbol_table_bot?start=table_PL — одразу потрібний екран
+async function openDeepLink(ctx, payload) {
+  let m;
+  if ((m = payload.match(/^table_(\w+)$/)) && LEAGUES[m[1]]) return sendTable(ctx, m[1]);
+  if ((m = payload.match(/^team_(\d+)$/))) return sendTeamCard(ctx, await getTeam(Number(m[1])));
+  if ((m = payload.match(/^player_([A-Za-z_]+)$/))) return sendPlayer(ctx, m[1].replace(/_/g, ' ').trim());
+  if (payload === 'donate') return sendDonate(ctx);
+  return false; // channel та невідомі — звичайне привітання
+}
+
 bot.command('start', async (ctx) => {
+  const payload = ctx.match?.trim();
+  if (payload) {
+    try {
+      if ((await openDeepLink(ctx, payload)) !== false) return;
+    } catch (error) {
+      console.error('Посилання з каналу не відкрилось:', error.message);
+    }
+  }
   const name = escapeHtml(ctx.from?.first_name || 'друже');
   const caption =
     `⚽ <b>Привіт, ${name}!</b> Я — твій футбольний помічник.\n\n` +
@@ -347,13 +370,14 @@ const HELP_TEXT =
   '🎯 Прогнози — гра «Вгадай рахунок», /top — таблиця\n' +
   '🏆 Ліги — таблиці, бомбардири, розклад\n' +
   '🔴 Live — матчі, які йдуть зараз\n' +
-  '👤 Гравець — картка гравця з фото і голами\n' +
+  '👤 Гравець — картка гравця з фото і голами (або двох: <i>Мбаппе - Голанд</i>)\n' +
   '📡 Трансляція — кнопка в Live: матч оновлюється в одному повідомленні\n' +
   '☀️ /today — матчі на сьогодні (а щоранку — дайджест)\n' +
-  '⚙️ Налаштування — часовий пояс, сповіщення, дайджест\n\n' +
+  '⚙️ Налаштування — часовий пояс, сповіщення, дайджест\n' +
+  '⭐ /donate — підтримати бота зірками Telegram\n\n' +
   '🔎 <b>В будь-якому чаті:</b> напиши <code>@futbol_table_bot Арсенал</code>\n\n' +
   '<blockquote>Натисни кнопку — і бот спитає назву клубу.\n' +
-  'У групах: /predict — прогнози, /top — таблиця.</blockquote>';
+  'У групах: /predict — прогнози, /top — таблиця, щопонеділка — прогнозист тижня.</blockquote>';
 
 bot.command('help', async (ctx) => {
   await ctx.reply(HELP_TEXT, { parse_mode: 'HTML', reply_markup: mainKeyboard });
@@ -385,8 +409,11 @@ bot.callbackQuery(/^league:(\w+)$/, async (ctx) => {
 
 // 📊 Таблиця — картинкою з емблемами. Якщо намалювати не вдалося — текстом
 bot.callbackQuery(/^table:(\w+)$/, async (ctx) => {
-  const code = ctx.match[1];
   await ctx.answerCallbackQuery({ text: 'Малюю таблицю...' });
+  await sendTable(ctx, ctx.match[1]);
+});
+
+async function sendTable(ctx, code) {
   try {
     await ctx.replyWithChatAction('upload_photo');
     const table = await getStandings(code);
@@ -405,7 +432,7 @@ bot.callbackQuery(/^table:(\w+)$/, async (ctx) => {
       await ctx.reply(`❌ ${fallbackError.message}`, { reply_markup: actionsKeyboard(code) });
     }
   }
-});
+}
 
 bot.callbackQuery(/^(tabletext|scorers|next|results):(\w+)$/, async (ctx) => {
   const [, action, code] = ctx.match;
@@ -506,15 +533,18 @@ bot.command('today', sendToday);
 let newsApi = null; // див. startNews() внизу
 
 const CHANNEL_HELP =
-  '📣 <b>Що й коли бот публікуватиме</b> (час київський):\n\n' +
+  `📣 <b>Що й коли бот публікуватиме</b> (час: ${cityOf(process.env.CHANNEL_TZ || 'Europe/Prague')}):\n\n` +
   '☀️ <b>09:00</b> — матчі дня + учорашні результати\n' +
+  '📰 <b>Щогодини з 10 до 22</b> — 3 свіжі новини football.ua і sport.ua, про українців — першими\n' +
+  '🗳 <b>За годину до топ-матчу</b> — опитування «Хто переможе?», після свистка — скільки вгадали\n' +
   '⚽ <b>Під час топ-матчу</b> — кожен гол з автором (до 15 на день)\n' +
   '🏁 <b>Після свистка</b> — картка топ-матчу (великі клуби, українські клуби) і 🇺🇦 голи українців\n' +
   '🔥 <b>Одразу</b> — гарячі новини про українців і зірок: трансфери, травми, контракти (до 5 на день)\n' +
   '📊 <b>Коли тур зіграно</b> — таблиця ліги (АПЛ, Ла Ліга, Бундесліга, Серія A, Ліга 1, ЛЧ, УПЛ)\n' +
-  '🇺🇦 <b>Понеділок, 10:00</b> — «Українці в Європі»: ігри, хвилини, голи, асисти й оцінки за тиждень\n' +
-  '📰 <b>11, 14, 17, 20, 22 год</b> — 5 свіжих новин football.ua і sport.ua, про українців — першими\n\n' +
-  '🌙 З 01:00 до 09:00 бот мовчить. Топ-матчів — не більше 6 на день.\n' +
+  '🌙 <b>23:30</b> — підсумки дня: найрезультативніший матч, розгром і сенсація\n' +
+  '🇺🇦 <b>Понеділок, 10:00</b> — «Українці в Європі»: ігри, хвилини, голи, асисти й оцінки за тиждень\n\n' +
+  'Під постами — кнопки, що відкривають бота одразу на таблиці чи гравці.\n' +
+  '🤫 З 01:00 до 09:00 бот мовчить. Топ-матчів — не більше 6 на день.\n' +
   'Щоб опублікувати перші пости одразу — /channeltest';
 
 bot.on('my_chat_member', async (ctx) => {
@@ -886,7 +916,115 @@ async function sendLeaderboard(ctx) {
   });
 }
 
+// 🏆 Прогнозист тижня: щопонеділка о 10:00 (час групи) — підсумок минулого тижня в групах
+async function sendWeeklyWinners() {
+  const week = weekOf(Date.now() - 7 * 24 * 3600 * 1000);
+  for (const [chatId, rows] of weeklyDue(week)) {
+    if (chatId > 0) continue; // лише групи
+    const tz = getSettings(chatId).tz;
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: tz }));
+    if (now.getDay() !== 1 || now.getHours() < 10) continue;
+    markWeeklySent(chatId, week); // спершу позначаємо — щоб не надіслати двічі
+    const winner = rows[0];
+    const fmt = (d) => d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+    const from = new Date(week + 'T12:00:00Z');
+    const label = `${fmt(from)} — ${fmt(new Date(from.getTime() + 6 * 24 * 3600 * 1000))}`;
+    try {
+      const png = await renderLeaderboardCard(rows, { title: 'Прогнозист тижня', subtitle: label });
+      await bot.api.sendPhoto(chatId, new InputFile(png, 'week.png'), {
+        caption:
+          `🏆 <b>Прогнозист тижня — ${escapeHtml(winner.name)}!</b>\n` +
+          `${winner.points} очок за ${winner.played} прогнозів` + (winner.exact ? `, з них точних: ${winner.exact}` : '') +
+          '\n\nНовий тиждень — нові матчі 👇',
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().text('🎯 Зробити прогноз', 'predict').success().text('🏆 За весь час', 'top'),
+      });
+    } catch (error) {
+      console.error('Прогнозист тижня не надіслався:', error.description || error.message);
+    }
+  }
+}
+
 bot.command('top', sendLeaderboard);
+
+// ---------- ⭐ Підтримати бота зірками Telegram ----------
+
+const DONATE_AMOUNTS = [25, 50, 100, 250];
+
+async function sendDonate(ctx) {
+  const keyboard = new InlineKeyboard();
+  DONATE_AMOUNTS.forEach((n) => keyboard.text(`⭐ ${n}`, `donate:${n}`));
+  await ctx.reply(
+    '☕ <b>Підтримати бота</b>\n\n' +
+      'Бот безкоштовний і без реклами. Зірки Telegram допомагають платити за сервер і футбольні дані.\n\n' +
+      '👇 Обери суму — Telegram сам покаже оплату',
+    { parse_mode: 'HTML', reply_markup: keyboard }
+  );
+  return true;
+}
+
+bot.command('donate', sendDonate);
+
+bot.callbackQuery(/^donate:(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  const stars = Number(ctx.match[1]);
+  if (!DONATE_AMOUNTS.includes(stars)) return;
+  await ctx.replyWithInvoice(
+    `Підтримка бота · ⭐ ${stars}`,
+    'Дякуємо, що допомагаєш боту працювати! Зірки йдуть на сервер і футбольні дані.',
+    `donate:${stars}`,
+    'XTR', // зірки Telegram: провайдер не потрібен
+    [{ label: 'Підтримка', amount: stars }],
+    { provider_token: '' }
+  );
+});
+
+// Telegram питає перед оплатою — завжди погоджуємось
+bot.on('pre_checkout_query', (ctx) => ctx.answerPreCheckoutQuery(true));
+
+bot.on('message:successful_payment', async (ctx) => {
+  const payment = ctx.message.successful_payment;
+  const stars = payment.total_amount;
+  const total = addDonation(ctx.from.id, stars, payment.telegram_payment_charge_id);
+  await ctx.reply(`💛 Дякуємо за ⭐ ${stars}! Це дуже допомагає боту.`);
+  const owner = ownerId();
+  if (owner) {
+    const who = ctx.from.username ? `@${ctx.from.username}` : escapeHtml(ctx.from.first_name || 'хтось');
+    await bot.api
+      .sendMessage(owner, `⭐ <b>Донат:</b> ${stars} зірок від ${who}\nУсього: ${total} ⭐\n<i>Повернути:</i> <code>/refund ${ctx.from.id} ${escapeHtml(payment.telegram_payment_charge_id)}</code>`, { parse_mode: 'HTML' })
+      .catch(() => {});
+  }
+});
+
+// Обов'язково для платежів: куди звертатись з питаннями
+bot.command('paysupport', async (ctx) => {
+  const message = ctx.match.trim();
+  if (!message) {
+    return ctx.reply(
+      '💬 Донати — добровільна підтримка, без платних функцій. Оплата пройшла помилково? ' +
+        'Напиши одним повідомленням: /paysupport і що сталося — розберемося і за потреби повернемо зірки.'
+    );
+  }
+  const owner = ownerId();
+  if (owner) {
+    await bot.api
+      .sendMessage(owner, `💬 <b>Питання щодо оплати</b> від <code>${ctx.from.id}</code>:\n${escapeHtml(message.slice(0, 1000))}\n\nПовернути: /refund ${ctx.from.id} &lt;charge_id&gt;`, { parse_mode: 'HTML' })
+      .catch(() => {});
+  }
+  await ctx.reply('✅ Передав. Відповідь прийде сюди.');
+});
+
+// Лише власник: /refund <userId> <charge_id> — повернути зірки
+bot.command('refund', async (ctx) => {
+  if (!isOwner(ctx.from?.id)) return;
+  const [userId, chargeId] = ctx.match.trim().split(/\s+/);
+  try {
+    await bot.api.refundStarPayment(Number(userId), chargeId);
+    await ctx.reply('✅ Зірки повернуто');
+  } catch (error) {
+    await ctx.reply(`❌ ${escapeHtml(error.description || error.message)}`);
+  }
+});
 bot.callbackQuery('top', async (ctx) => {
   await ctx.answerCallbackQuery();
   await sendLeaderboard(ctx);
@@ -1008,8 +1146,51 @@ async function sendPlayerCard(ctx, player, others = []) {
   });
 }
 
+// 👤 vs 👤 «Мбаппе - Голанд». Повертає false, якщо когось не знайшли
+async function comparePlayers(ctx, names, { quiet = false } = {}) {
+  await ctx.replyWithChatAction('upload_photo');
+  const found = await Promise.all(names.map((n) => findPlayer(n).catch(() => null)));
+  const missing = names.filter((_, i) => !found[i]);
+  if (missing.length) {
+    if (!quiet) await ctx.reply(`🤷 Не знайшов гравця: «${escapeHtml(missing.join('», «'))}». Спробуй прізвище латиницею.`);
+    return false;
+  }
+  const [a, b] = await Promise.all(
+    found.map(async ({ player }) => {
+      const [team, stats] = await Promise.all([playerTeam(player), getPlayerStats(player)]);
+      return {
+        player,
+        team,
+        stats,
+        position: POSITIONS_UA[player.strPosition] || player.strPosition,
+        country: COUNTRIES_UA[player.strNationality] || player.strNationality,
+      };
+    })
+  );
+  if (a.player.idPlayer === b.player.idPlayer) {
+    await ctx.reply('😄 Це один і той самий гравець. Обери двох різних.');
+    return true;
+  }
+  const total = (p) => p.stats.reduce((s, x) => s + x.goals, 0);
+  const keyboard = new InlineKeyboard()
+    .text(`👤 ${a.player.strPlayer}`, `pid:${a.player.idPlayer}`)
+    .text(`👤 ${b.player.strPlayer}`, `pid:${b.player.idPlayer}`);
+  await replyVisual(ctx, {
+    render: () => renderPlayerCompareCard(a, b),
+    caption: `⚖️ <b>${escapeHtml(a.player.strPlayer)} vs ${escapeHtml(b.player.strPlayer)}</b>\n⚽ ${total(a)} — ${total(b)} голів у топ-лігах цього сезону`,
+    text: () =>
+      `⚖️ <b>${escapeHtml(a.player.strPlayer)} vs ${escapeHtml(b.player.strPlayer)}</b>\n` +
+      `${escapeHtml(a.team?.name || a.player.strTeam || '')} — ${escapeHtml(b.team?.name || b.player.strTeam || '')}\n` +
+      `⚽ ${total(a)} — ${total(b)}`,
+    reply_markup: keyboard,
+  });
+  return true;
+}
+
 async function sendPlayer(ctx, query) {
   try {
+    const pair = splitTeams(query);
+    if (pair.length === 2) return void (await comparePlayers(ctx, pair));
     await ctx.replyWithChatAction('upload_photo');
     const found = await findPlayer(query);
     if (!found) {
@@ -1089,6 +1270,8 @@ async function runCompare(ctx, text) {
     const result = await buildComparison(text);
     if (result.error === 'format') return askFor(ctx, 'compare');
     if (result.error === 'missing') {
+      // Обидві назви — не команди? Може, це гравці: «Мбаппе - Голанд»
+      if (result.missing.length === 2 && (await comparePlayers(ctx, result.missing, { quiet: true }))) return;
       await ctx.reply(`🤷 Не знайшов: «${escapeHtml(result.missing.join('», «'))}». Спробуй англійською назвою.`);
       return;
     }
@@ -1351,6 +1534,7 @@ await safely('меню команд', () => bot.api.setMyCommands([
   { command: 'today', description: '☀️ Матчі на сьогодні' },
   { command: 'player', description: '👤 Картка гравця: /player Мбаппе' },
   { command: 'channel', description: '📣 Свій канал з автопостами' },
+  { command: 'donate', description: '⭐ Підтримати бота' },
   { command: 'help', description: '❓ Допомога' },
 ]));
 
@@ -1390,7 +1574,7 @@ process.once('SIGINT', shutdown);
 async function startPolling() {
   for (let attempt = 1; !stopping; attempt++) {
     try {
-      runner = run(bot, { runner: { fetch: { allowed_updates: ['message', 'callback_query', 'inline_query', 'my_chat_member'] } } });
+      runner = run(bot, { runner: { fetch: { allowed_updates: ['message', 'callback_query', 'inline_query', 'my_chat_member', 'pre_checkout_query'] } } });
       if (attempt === 1 || runner.isRunning()) console.log('✅ Бот запущений! Напиши йому /start у Telegram');
       await runner.task();
       if (stopping) return; // нормальна зупинка
@@ -1415,6 +1599,7 @@ startNotifier(bot);
 startTracker(bot);
 startDigest(bot);
 newsApi = startNews(bot);
+setInterval(() => sendWeeklyWinners().catch((e) => console.error('Прогнозист тижня:', e.message)), 10 * 60 * 1000);
 
 // Випадкова помилка в асинхронному коді не повинна вбивати весь процес
 process.on('unhandledRejection', (error) => console.error('Необроблена помилка:', error));

@@ -12,6 +12,8 @@
 //   users:       { "<chatId>": { first, last, n } } — коли чат уперше/востаннє писав боту (без імен)
 //   usage:       { "<дія>": кількість } — які команди й кнопки популярні
 //   owner:       id власника бота (для /stats і сповіщень про помилки)
+//   weekly:      { "<chatId>": { weeks: { "<понеділок>": { "<userId>": {...} } }, sent } } — прогнозист тижня
+//   donations:   [{ userId, stars, time, charge }] — донати зірками ⭐
 
 import fs from 'fs';
 import path from 'path';
@@ -20,7 +22,7 @@ import path from 'path';
 export const DATA_DIR = process.env.DATA_DIR || path.join(import.meta.dirname, 'data');
 const FILE = path.join(DATA_DIR, 'db.json');
 
-const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {}, users: {}, usage: {}, owner: null };
+const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {}, users: {}, usage: {}, owner: null, weekly: {}, donations: [] };
 
 function load() {
   try {
@@ -156,11 +158,56 @@ export function settlePredictions(matchId, scoreFn) {
     row.played += 1;
     if (points === 3) row.exact += 1;
     if (points === 1) row.outcome += 1;
+    // Окремо — очки за цей тиждень (для «Прогнозиста тижня» в групах)
+    const week = ((db.weekly[p.chatId] ??= { weeks: {}, sent: null }).weeks[weekOf()] ??= {});
+    const w = (week[p.userId] ??= { name: p.name, points: 0, exact: 0, outcome: 0, played: 0 });
+    w.name = p.name;
+    w.points += points;
+    w.played += 1;
+    if (points === 3) w.exact += 1;
+    if (points === 1) w.outcome += 1;
     results.push({ ...p, points });
   }
   delete db.predictions[matchId];
   save();
   return results;
+}
+
+// Тиждень — дата його понеділка (UTC): "2026-12-07"
+export function weekOf(time = Date.now()) {
+  const d = new Date(time);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+
+const byPoints = (a, b) => b.points - a.points || b.exact - a.exact || a.played - b.played;
+
+// Чати, де минулого тижня грали в прогнози, а підсумок ще не надіслали: [[chatId, рядки]]
+export function weeklyDue(week) {
+  return Object.entries(db.weekly)
+    .filter(([, w]) => w.sent !== week && w.weeks[week] && Object.keys(w.weeks[week]).length)
+    .map(([chatId, w]) => [Number(chatId), Object.values(w.weeks[week]).sort(byPoints)]);
+}
+
+export function markWeeklySent(chatId, week) {
+  const w = db.weekly[chatId];
+  if (!w) return;
+  w.sent = week;
+  // Старші за 5 тижнів — прибираємо
+  for (const key of Object.keys(w.weeks)) if (key < weekOf(Date.now() - 35 * 24 * 3600 * 1000)) delete w.weeks[key];
+  save();
+}
+
+// ---------- ⭐ Донати ----------
+
+export function addDonation(userId, stars, charge) {
+  db.donations.push({ userId, stars, charge, time: Date.now() });
+  save();
+  return db.donations.reduce((s, d) => s + d.stars, 0); // усього зірок
+}
+
+export function donationsTotal() {
+  return { count: db.donations.length, stars: db.donations.reduce((s, d) => s + d.stars, 0) };
 }
 
 export function leaderboard(chatId) {

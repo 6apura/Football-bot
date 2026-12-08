@@ -58,3 +58,20 @@ test('Українці: тиждень, клуби, підсумок', () => {
   assert.deepEqual([rows[0].apps, rows[0].minutes, rows[0].goals, rows[0].assists], [2, 150, 2, 1]);
   assert.equal(rows[0].rating.toFixed(1), '7.8');
 });
+
+test('Тиждень прогнозів — дата понеділка', async () => {
+  const { weekOf } = await import('../db.js');
+  assert.equal(weekOf(Date.parse('2026-12-08T10:00:00Z')), '2026-12-07'); // вівторок
+  assert.equal(weekOf(Date.parse('2026-12-07T00:30:00Z')), '2026-12-07'); // понеділок
+  assert.equal(weekOf(Date.parse('2026-12-13T23:00:00Z')), '2026-12-07'); // неділя
+});
+
+test('Відмінювання: 1 гол, 3 голи, 11 голів, 22 голи', async () => {
+  const { plural } = await import('../news.js');
+  const w = ['гол', 'голи', 'голів'];
+  assert.equal(plural(1, w), '1 гол');
+  assert.equal(plural(3, w), '3 голи');
+  assert.equal(plural(11, w), '11 голів');
+  assert.equal(plural(22, w), '22 голи');
+  assert.equal(plural(5, w), '5 голів');
+});
