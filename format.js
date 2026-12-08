@@ -649,6 +649,16 @@ export function formatPredictPrompt(match) {
   );
 }
 
+// За 2 години до матчу улюбленої команди
+export function formatPredictReminder(match) {
+  return (
+    `🎯 <b>Встигни зробити прогноз!</b>\n` +
+    `${escape(teamName(match.homeTeam))} 🆚 ${escape(teamName(match.awayTeam))}\n` +
+    `🕒 <code>${formatDate(match.utcDate)}</code> · <i>${escape(match.competition.name)}</i>\n\n` +
+    '👇 Натисни рахунок — точний дає 3 очки, вгаданий результат — 1'
+  );
+}
+
 export function formatPredictSaved(match, home, away) {
   return (
     `✅ <b>Прогноз прийнято!</b>\n` +

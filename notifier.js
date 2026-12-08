@@ -8,7 +8,7 @@
 //   і тільки поки лишається запас — щоб користувачам теж вистачило.
 
 import { getMatchesAround, getMatch } from './football.js';
-import { InputFile } from 'grammy';
+import { InputFile, InlineKeyboard } from 'grammy';
 import { getMatchLineups, getMatchEvents, budgetLeft, getLiveFixtures, matchForFixture } from './lineups.js';
 import { renderMatchCard } from './cards.js';
 import {
@@ -17,6 +17,7 @@ import {
   getNotified,
   pruneNotified,
   hasPredictions,
+  getPrediction,
   pendingPredictionMatchIds,
   settlePredictions,
   getSettings,
@@ -30,6 +31,7 @@ import {
   formatDisallowed,
   formatFinal,
   formatPredictResults,
+  formatPredictReminder,
 } from './format.js';
 
 const MINUTE = 60 * 1000;
@@ -48,13 +50,34 @@ export function predictionPoints(prediction, match) {
   return Math.sign(prediction.home - prediction.away) === Math.sign(home - away) ? 1 : 0;
 }
 
+// 🎯 Прогноз в один клік: найчастіші рахунки сіткою 3×3 (перемога господарів / нічия / перемога гостей)
+const QUICK_SCORES = [
+  [[1, 0], [2, 0], [2, 1]],
+  [[0, 0], [1, 1], [2, 2]],
+  [[0, 1], [0, 2], [1, 2]],
+];
+
+export function quickScoreKeyboard(matchId, { remindOff = false, custom = true } = {}) {
+  const keyboard = new InlineKeyboard();
+  for (const row of QUICK_SCORES) {
+    for (const [home, away] of row) keyboard.text(`${home} : ${away}`, `qp:${matchId}:${home}:${away}`);
+    keyboard.row();
+  }
+  if (custom) keyboard.text('✍️ Інший рахунок', `pm:${matchId}`);
+  if (remindOff) keyboard.row().text('🔕 Не нагадувати про прогнози', 'qpoff');
+  return keyboard;
+}
+
+// За скільки до матчу улюбленої команди нагадуємо зробити прогноз
+const PREDICT_REMIND = 2 * 60 * MINUTE;
+
 export function startNotifier(bot) {
   // makeText — функція, бо текст для кожного чату свій (час у його часовому поясі)
-  async function send(chatIds, makeText) {
+  async function send(chatIds, makeText, reply_markup) {
     for (const chatId of chatIds) {
       try {
         const text = withChat(chatId, makeText);
-        await bot.api.sendMessage(chatId, text, { parse_mode: 'HTML' });
+        await bot.api.sendMessage(chatId, text, { parse_mode: 'HTML', reply_markup });
       } catch (error) {
         // Наприклад, користувач заблокував бота — просто пропускаємо
         console.error(`Не вдалося надіслати в ${chatId}:`, error.description || error.message);
@@ -155,6 +178,18 @@ export function startNotifier(bot) {
         await send([chatId], () => formatReminder(m, withLineups));
         st.reminder = true;
         st.lineup = Boolean(withLineups?.length);
+      }
+
+      // 🎯 За 2 години — «встигни зробити прогноз» з кнопками рахунку
+      for (const chatId of followers) {
+        const st = state(chatId);
+        const left = kickoff - now;
+        if (st.predictAsk || !settings.get(chatId).predictRemind || left > PREDICT_REMIND || left < 10 * MINUTE) continue;
+        st.predictAsk = true;
+        save();
+        // В особистому чаті вже є прогноз — не турбуємо
+        if (chatId > 0 && getPrediction(m.id, chatId, chatId)) continue;
+        await send([chatId], () => formatPredictReminder(m), quickScoreKeyboard(m.id, { remindOff: true }));
       }
     }
 

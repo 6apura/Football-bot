@@ -4,7 +4,10 @@
 // Помилки: перехоплюємо console.error, групуємо однакові і надсилаємо пачкою
 // не частіше ніж раз на хвилину; та сама помилка — не частіше ніж раз на годину.
 
-import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats, donationsTotal } from './db.js';
+import fs from 'fs';
+import path from 'path';
+import { InputFile } from 'grammy';
+import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats, donationsTotal, getMeta, setMeta, DATA_DIR } from './db.js';
 import { budgetLeft } from './lineups.js';
 
 const MINUTE = 60 * 1000;
@@ -158,4 +161,44 @@ export async function statsText(bot) {
     `⏱ Працює: ${uptime(now - startedAt)} · 💾 ${mb} МБ` +
     (commit ? ` · <code>${commit}</code>` : '')
   );
+}
+
+// ---------- 💾 Резервна копія ----------
+// Щодня о 04:00 (за Прагою) надсилаємо власнику data/db.json: прогнози, налаштування, канали.
+// Якщо з диском на хостингу щось станеться — дані не пропадуть
+
+const BACKUP_HOUR = 4;
+const BACKUP_TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
+
+export async function sendBackup(bot, chatId = ownerId()) {
+  if (!chatId) return false;
+  const file = path.join(DATA_DIR, 'db.json');
+  if (!fs.existsSync(file)) return false;
+  const bytes = fs.readFileSync(file);
+  const day = new Date().toLocaleDateString('sv-SE', { timeZone: BACKUP_TZ });
+  const s = statsData();
+  await bot.api.sendDocument(chatId, new InputFile(bytes, `db-${day}.json`), {
+    caption:
+      `💾 <b>Резервна копія</b> · ${day}\n` +
+      `${(bytes.length / 1024).toFixed(0)} КБ · чатів ${Object.keys(s.users).length} · ` +
+      `прогнозистів ${Object.values(s.points).reduce((n, chat) => n + Object.keys(chat).length, 0)}`,
+    parse_mode: 'HTML',
+    disable_notification: true,
+  });
+  return true;
+}
+
+export function startBackup(bot) {
+  setInterval(async () => {
+    const now = new Date();
+    const hour = Number(now.toLocaleString('en-GB', { timeZone: BACKUP_TZ, hour: '2-digit', hour12: false })) % 24;
+    const day = now.toLocaleDateString('sv-SE', { timeZone: BACKUP_TZ });
+    if (hour !== BACKUP_HOUR || getMeta('backupDay') === day) return;
+    setMeta('backupDay', day);
+    try {
+      await sendBackup(bot);
+    } catch (error) {
+      console.error('Резервна копія не надіслалась:', error.description || error.message);
+    }
+  }, 10 * MINUTE).unref();
 }

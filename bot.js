@@ -79,9 +79,9 @@ import {
   markWeeklySent,
   addDonation,
 } from './db.js';
-import { startAlerts, notifyStarted, statsText, isOwner, ownerId } from './owner.js';
+import { startAlerts, notifyStarted, statsText, isOwner, ownerId, startBackup, sendBackup } from './owner.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
-import { startNotifier } from './notifier.js';
+import { startNotifier, quickScoreKeyboard } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
 import { startDigest, renderDigest, digestKeyboard } from './digest.js';
 import { startNews } from './news.js';
@@ -583,6 +583,17 @@ bot.command('stats', async (ctx) => {
   }
 });
 
+// 💾 Резервна копія даних зараз (щодня о 04:00 вона приходить сама)
+bot.command('backup', async (ctx) => {
+  if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');
+  try {
+    if (!(await sendBackup(bot, ctx.chat.id))) await ctx.reply('📭 Даних ще немає');
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${escapeHtml(error.description || error.message)}`);
+  }
+});
+
 bot.command('channel', async (ctx) => {
   const mine = getChannels().filter((c) => c.addedBy === ctx.from?.id);
   const status = mine.length
@@ -869,10 +880,11 @@ bot.callbackQuery(/^pm:(\d+)$/, async (ctx) => {
       return;
     }
     setWaiting(ctx, { mode: 'predict', match });
-    // force_reply: у групі гравець відповідає саме на це повідомлення, і бот його бачить
-    await ctx.reply(formatPredictPrompt(match), {
+    // Кнопки з найчастішими рахунками; свій — написати (у групі — відповіддю на це повідомлення)
+    const hint = ctx.chat.type === 'private' ? '' : '\n<i>Свій рахунок — відповіддю на це повідомлення</i>';
+    await ctx.reply(formatPredictPrompt(match).replace('✍️ Напиши рахунок', '👇 Натисни або напиши рахунок') + hint, {
       parse_mode: 'HTML',
-      reply_markup: { force_reply: true, selective: true, input_field_placeholder: '2:1' },
+      reply_markup: quickScoreKeyboard(match.id, { custom: false }).text('⬅️ Інші матчі', `pl:${match.competition.code}`),
     });
   } catch (error) {
     console.error(error);
@@ -903,6 +915,38 @@ async function savePrediction(ctx, match, text) {
       .text('🏆 Таблиця', 'top'),
   });
 }
+
+// 🎯 Прогноз в один клік: qp:<матч>:<господарі>:<гості>
+bot.callbackQuery(/^qp:(\d+):(\d{1,2}):(\d{1,2})$/, async (ctx) => {
+  const [, id, home, away] = ctx.match.map(Number);
+  try {
+    const match = await getMatch(id);
+    if (Date.parse(match.utcDate) <= Date.now()) {
+      return ctx.answerCallbackQuery({ text: '⏱ Матч уже почався — прогнози закрито', show_alert: true });
+    }
+    const before = getPrediction(id, ctx.chat.id, ctx.from.id);
+    setPrediction(id, ctx.chat.id, ctx.from, home, away);
+    waiting.delete(waitKey(ctx));
+    const changed = before && (before.home !== home || before.away !== away);
+    await ctx.answerCallbackQuery({ text: `${changed ? '🔄 Змінено' : '✅ Прийнято'}: ${home}:${away}. Очки — після свистка` });
+    // В особистому чаті — підтвердження повідомленням; у групі лише спливаюче вікно, щоб не засмічувати чат
+    if (ctx.chat.type === 'private' && !before) {
+      await ctx.reply(formatPredictSaved(match, home, away), {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().text('🎯 Ще прогноз', `pl:${match.competition.code}`).text('🏆 Таблиця', 'top'),
+      });
+    }
+  } catch (error) {
+    console.error(error);
+    await ctx.answerCallbackQuery({ text: `❌ ${error.message}`, show_alert: true }).catch(() => {});
+  }
+});
+
+bot.callbackQuery('qpoff', async (ctx) => {
+  updateSettings(ctx.chat.id, { predictRemind: false });
+  await ctx.answerCallbackQuery({ text: '🔕 Більше не нагадуватиму. Увімкнути — в ⚙️ Налаштуваннях', show_alert: true });
+  await ctx.editMessageReplyMarkup({ reply_markup: quickScoreKeyboard(Number(ctx.callbackQuery.message?.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data?.split(':')[1])) }).catch(() => {});
+});
 
 async function sendLeaderboard(ctx) {
   const rows = leaderboard(ctx.chat.id);
@@ -1314,7 +1358,8 @@ function settingsText(s) {
     '🔔 <b>Сповіщення про ⭐ мої команди:</b>\n' +
     `${onOff(s.lineups)} Склади на матч\n` +
     `${onOff(s.goals)} Голи\n` +
-    `${onOff(s.final)} Фінальний рахунок\n\n` +
+    `${onOff(s.final)} Фінальний рахунок\n` +
+    `${onOff(s.predictRemind)} Нагадати зробити прогноз (за 2 год)\n\n` +
     '<blockquote>Натискай кнопки, щоб змінити. У групі налаштування спільні для всіх.</blockquote>'
   );
 }
@@ -1330,7 +1375,10 @@ function settingsKeyboard(s) {
     .text(`${onOff(s.goals)} Голи`, 'set:t:goals')
     .style(s.goals ? 'success' : 'danger')
     .text(`${onOff(s.final)} Фінал`, 'set:t:final')
-    .style(s.final ? 'success' : 'danger');
+    .style(s.final ? 'success' : 'danger')
+    .row()
+    .text(`${onOff(s.predictRemind)} 🎯 Нагадувати про прогноз`, 'set:t:predictRemind')
+    .style(s.predictRemind ? 'success' : 'danger');
 }
 
 function timezoneKeyboard(current) {
@@ -1352,6 +1400,7 @@ function settingsCard(s) {
     lineups: s.lineups,
     goals: s.goals,
     final: s.final,
+    predict: s.predictRemind,
   });
 }
 const SETTINGS_CAPTION = '⚙️ <b>Налаштування</b> · 👇 натискай кнопки, щоб змінити';
@@ -1406,7 +1455,7 @@ bot.callbackQuery(/^set:(.+)$/, async (ctx) => {
     const next = DIGEST_OPTIONS[(DIGEST_OPTIONS.indexOf(s.digest) + 1) % DIGEST_OPTIONS.length];
     s = updateSettings(chatId, { digest: next, digestDay: null }); // новий час — сьогодні теж можна надіслати
   }
-  if (action === 't' && ['lineups', 'goals', 'final'].includes(value)) s = updateSettings(chatId, { [value]: !s[value] });
+  if (action === 't' && ['lineups', 'goals', 'final', 'predictRemind'].includes(value)) s = updateSettings(chatId, { [value]: !s[value] });
 
   await ctx.answerCallbackQuery({ text: action === 'back' ? undefined : '✅ Збережено' });
   // Нові налаштування — новий часовий пояс для тексту
@@ -1596,6 +1645,7 @@ getAllTeams()
   .catch((error) => console.error('Не вдалося завантажити команди:', error.message));
 
 startNotifier(bot);
+startBackup(bot);
 startTracker(bot);
 startDigest(bot);
 newsApi = startNews(bot);

@@ -75,3 +75,15 @@ test('Відмінювання: 1 гол, 3 голи, 11 голів, 22 голи
   assert.equal(plural(22, w), '22 голи');
   assert.equal(plural(5, w), '5 голів');
 });
+
+test('Прогноз в один клік: 9 рахунків сіткою 3×3 + свій рахунок', async () => {
+  const { quickScoreKeyboard } = await import('../notifier.js');
+  const rows = quickScoreKeyboard(42).inline_keyboard;
+  assert.deepEqual(rows.slice(0, 3).map((r) => r.length), [3, 3, 3]);
+  assert.equal(rows[0][2].callback_data, 'qp:42:2:1');
+  assert.equal(rows[1][0].callback_data, 'qp:42:0:0');
+  assert.equal(rows[3][0].callback_data, 'pm:42');
+  const reminder = quickScoreKeyboard(42, { remindOff: true }).inline_keyboard;
+  assert.equal(reminder.at(-1)[0].callback_data, 'qpoff');
+  assert.equal(quickScoreKeyboard(42, { custom: false }).inline_keyboard.flat().length, 9);
+});

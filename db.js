@@ -22,7 +22,7 @@ import path from 'path';
 export const DATA_DIR = process.env.DATA_DIR || path.join(import.meta.dirname, 'data');
 const FILE = path.join(DATA_DIR, 'db.json');
 
-const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {}, users: {}, usage: {}, owner: null, weekly: {}, donations: [] };
+const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {}, users: {}, usage: {}, owner: null, weekly: {}, donations: [], meta: {} };
 
 function load() {
   try {
@@ -83,6 +83,7 @@ export const DEFAULT_SETTINGS = {
   goals: true, // надсилати голи
   final: true, // надсилати фінальний рахунок
   digest: 9, // о котрій годині надсилати ранковий дайджест (0 — не надсилати)
+  predictRemind: true, // за 2 год до матчу улюбленої команди — нагадати про прогноз
 };
 
 export function getSettings(chatId) {
@@ -273,5 +274,13 @@ export function getOwner() {
 export function setOwnerIfMissing(userId) {
   if (db.owner || !userId) return;
   db.owner = userId;
+  save();
+}
+
+// ---------- Дрібні службові позначки (коли була резервна копія тощо) ----------
+
+export const getMeta = (key) => db.meta[key];
+export function setMeta(key, value) {
+  db.meta[key] = value;
   save();
 }

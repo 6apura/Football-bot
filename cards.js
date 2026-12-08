@@ -1190,13 +1190,13 @@ function toggleTile(x, y, w, label, on) {
   const pillW = 120;
   return (
     `<rect x="${x}" y="${y}" width="${w}" height="120" rx="22" fill="#fff" opacity="0.06"/>` +
-    text(x + w / 2, y + 48, label, { size: 26, weight: 700 }) +
+    text(x + w / 2, y + 48, label, { size: w < 300 ? 22 : 26, weight: 700, maxWidth: w - 20 }) +
     `<rect x="${x + (w - pillW) / 2}" y="${y + 68}" width="${pillW}" height="36" rx="18" fill="${on ? C.green : '#475569'}"/>` +
     text(x + w / 2, y + 93, on ? 'УВІМК.' : 'ВИМК.', { size: 18, weight: 800, spacing: 1 })
   );
 }
 
-export async function renderSettingsCard({ city, now, remind, digest, lineups, goals, final }) {
+export async function renderSettingsCard({ city, now, remind, digest, lineups, goals, final, predict = true }) {
   let body =
     text(48, 82, 'НАЛАШТУВАННЯ', { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
     text(W - 48, 82, `зараз ${now}`, { size: 22, weight: 500, color: C.muted, anchor: 'end' });
@@ -1213,10 +1213,10 @@ export async function renderSettingsCard({ city, now, remind, digest, lineups, g
   body += bigTile(48 + 2 * (half + 24), 'ДАЙДЖЕСТ', digest);
 
   body += sectionTitle(340, 'СПОВІЩЕННЯ ПРО МОЇ КОМАНДИ');
-  const third = (W - 96 - 48) / 3;
-  body += toggleTile(48, 380, third, 'Склади на матч', lineups);
-  body += toggleTile(48 + third + 24, 380, third, 'Голи', goals);
-  body += toggleTile(48 + 2 * (third + 24), 380, third, 'Фінальний рахунок', final);
+  const quarter = (W - 96 - 3 * 20) / 4;
+  [['Склади на матч', lineups], ['Голи', goals], ['Фінальний рахунок', final], ['Нагадати прогноз', predict]].forEach(([label, on], i) => {
+    body += toggleTile(48 + i * (quarter + 20), 380, quarter, label, on);
+  });
 
   body += text(W / 2, 560, 'Натискай кнопки нижче, щоб змінити. У групі налаштування спільні.', { size: 20, weight: 500, color: C.muted });
   return toPng(svgDoc(640, body));
