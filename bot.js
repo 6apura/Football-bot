@@ -539,7 +539,7 @@ bot.command('channeltest', async (ctx) => {
   await ctx.reply(`⏳ Публікую в: ${mine.map((c) => `«${escapeHtml(c.title)}»`).join(', ')}…`, { parse_mode: 'HTML' });
   try {
     const done = await newsApi.postNow(mine);
-    await ctx.reply(`✅ Готово: ${done.join(', ')}.\n\n${CHANNEL_HELP.replace(/\n\nЩоб опублікувати.*$/s, '')}`, { parse_mode: 'HTML' });
+    await ctx.reply(`✅ Готово: ${done.join(', ')}.\n\n${CHANNEL_HELP.replace(/\nЩоб опублікувати.*$/s, '')}`, { parse_mode: 'HTML' });
   } catch (error) {
     console.error(error);
     await ctx.reply(`❌ Не вийшло: ${escapeHtml(error.message)}`);
