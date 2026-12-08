@@ -1205,3 +1205,88 @@ export async function renderPredictIntroCard() {
   predictPng = await toPng(svgDoc(590, body));
   return predictPng;
 }
+
+// ---------- ✍️ Підказки «напиши назву клубу» ----------
+
+const PROMPT_CARDS = {
+  team: { icon: 'shield', title: 'КАРТКА КОМАНДИ', sub: 'форма · останні результати · найближчі матчі', example: 'Арсенал' },
+  squad: { icon: 'squad', title: 'СКЛАД КОМАНДИ', sub: 'усі гравці за позиціями, вік і номери', example: 'Барселона' },
+  lineup: { icon: 'pitch', title: 'СКЛАД НА МАТЧ', sub: 'розстановка на полі · запасні · тренери', example: 'Ювентус', note: 'склади оголошують приблизно за годину до початку' },
+  details: { icon: 'ball', title: 'ДЕТАЛІ МАТЧУ', sub: 'голи · картки · статистика', example: 'Реал Мадрид' },
+  compare: { icon: 'vs', title: 'ПОРІВНЯННЯ', sub: 'форма · місце в таблиці · очні матчі · шанси', example: 'Арсенал - Челсі', hint: 'Напиши дві команди через дефіс' },
+};
+
+// Додаткові іконки до featureIcon
+function promptIcon(kind, cx, cy) {
+  const g = C.gold;
+  if (kind === 'shield') {
+    return `<path d="M${cx} ${cy - 32} L${cx + 28} ${cy - 20} L${cx + 24} ${cy + 10} Q${cx + 16} ${cy + 28} ${cx} ${cy + 36} Q${cx - 16} ${cy + 28} ${cx - 24} ${cy + 10} L${cx - 28} ${cy - 20} Z" fill="${g}"/>`;
+  }
+  if (kind === 'pitch') {
+    const line = `fill="none" stroke="${g}" stroke-width="4"`;
+    return `<rect x="${cx - 24}" y="${cy - 34}" width="48" height="68" rx="4" ${line}/><line x1="${cx - 24}" y1="${cy}" x2="${cx + 24}" y2="${cy}" stroke="${g}" stroke-width="4"/><circle cx="${cx}" cy="${cy}" r="9" ${line}/>`;
+  }
+  if (kind === 'ball') {
+    return `<circle cx="${cx}" cy="${cy}" r="30" fill="#fff"/><polygon points="${[0, 1, 2, 3, 4].map((i) => {
+      const a = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+      return `${(cx + 11 * Math.cos(a)).toFixed(1)},${(cy + 11 * Math.sin(a)).toFixed(1)}`;
+    }).join(' ')}" fill="#1a1a1a"/>`;
+  }
+  return featureIcon(kind, cx, cy);
+}
+
+const promptCache = new Map();
+
+export async function renderPromptCard(mode) {
+  if (promptCache.has(mode)) return promptCache.get(mode);
+  const p = PROMPT_CARDS[mode];
+  let body = `<circle cx="140" cy="140" r="80" fill="#fff" opacity="0.08"/>` + promptIcon(p.icon, 140, 140);
+  body += text(260, 130, p.title, { size: 46, weight: 800, color: C.gold, anchor: 'start', spacing: 2, maxWidth: 900 });
+  body += text(262, 176, p.sub, { size: 24, weight: 500, color: C.muted, anchor: 'start', maxWidth: 900 });
+
+  let y = 270;
+  body += `<rect x="48" y="${y}" width="${W - 96}" height="110" rx="22" fill="${C.gold}" opacity="0.12"/>`;
+  body += text(84, y + 46, p.hint || 'Напиши назву клубу', { size: 26, weight: 700, anchor: 'start' });
+  body += text(84, y + 84, 'наприклад:', { size: 20, weight: 500, color: C.muted, anchor: 'start' });
+  const chipW = p.example.length * 17 + 60;
+  body += `<rect x="${W - 84 - chipW}" y="${y + 30}" width="${chipW}" height="50" rx="25" fill="${C.gold}"/>`;
+  body += text(W - 84 - chipW / 2, y + 64, p.example, { size: 24, weight: 800, color: '#1a1a1a' });
+  y += 110;
+  if (p.note) {
+    body += text(W / 2, y + 50, p.note, { size: 21, weight: 500, color: C.muted });
+    y += 50;
+  }
+  const png = await toPng(svgDoc(y + 90, body));
+  promptCache.set(mode, png);
+  return png;
+}
+
+// ---------- ℹ️ «Матчу немає», «склади ще не оголошені» ----------
+// Емблема й назва команди, повідомлення і (якщо є) рядок з матчем
+
+export async function renderInfoCard({ team, title, message, match, matchLabel }) {
+  const own = await loadCrest(team.crest);
+  let body = crest(118, 112, 120, own, team);
+  body += text(210, 104, team.name, { size: 42, weight: 800, anchor: 'start', maxWidth: 900 });
+  body += text(212, 146, title.toUpperCase(), { size: 20, weight: 800, color: C.gold, anchor: 'start', spacing: 3 });
+
+  let y = 220;
+  body += `<rect x="48" y="${y}" width="${W - 96}" height="100" rx="22" fill="#fff" opacity="0.06"/>`;
+  body += text(W / 2, y + 60, message, { size: 26, weight: 600, maxWidth: W - 140 });
+  y += 140;
+  if (match) {
+    const crests = await Promise.all([loadCrest(match.homeTeam.crest), loadCrest(match.awayTeam.crest)]);
+    body += sectionTitle(y, matchLabel || 'НАСТУПНИЙ МАТЧ');
+    y += 36;
+    const [date, time] = shortDate(match.utcDate, true).split(', ');
+    body += matchRow(y, match, crests, {
+      left: date,
+      center: 'rgba(255,255,255,0.1)',
+      centerColor: C.gold,
+      centerText: time,
+      note: match.competition?.name,
+    });
+    y += 74;
+  }
+  return toPng(svgDoc(y + 60, body));
+}

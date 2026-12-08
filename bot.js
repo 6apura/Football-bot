@@ -53,6 +53,8 @@ import {
   renderLeagueCard,
   renderSettingsCard,
   renderPredictIntroCard,
+  renderPromptCard,
+  renderInfoCard,
 } from './cards.js';
 import {
   getFavorites,
@@ -112,8 +114,11 @@ const mainKeyboard = new Keyboard()
   .text(BUTTONS.favorites)
   .row()
   .text(BUTTONS.predict)
+  .success()
   .text(BUTTONS.leagues)
+  .primary()
   .text(BUTTONS.live)
+  .danger()
   .row()
   .text(BUTTONS.settings)
   .resized()
@@ -200,6 +205,25 @@ async function replyVisual(ctx, { render, caption, text, reply_markup }) {
   }
   return ctx.replyWithPhoto(new InputFile(png, 'card.png'), { caption, parse_mode: 'HTML', reply_markup });
 }
+
+// Довгий текст (усі події матчу, повне порівняння) ховаємо за кнопкою «📝 Детально».
+// Тексти тримаємо в пам'яті: останні 300, після перезапуску бота кнопка просто попросить повторити
+const detailTexts = new Map();
+let detailCounter = 0;
+
+function detailButton(keyboard, text) {
+  const id = ++detailCounter;
+  detailTexts.set(id, text);
+  if (detailTexts.size > 300) detailTexts.delete(detailTexts.keys().next().value);
+  return keyboard.text('📝 Детально', `txt:${id}`);
+}
+
+bot.callbackQuery(/^txt:(\d+)$/, async (ctx) => {
+  const text = detailTexts.get(Number(ctx.match[1]));
+  if (!text) return ctx.answerCallbackQuery({ text: 'Ці дані вже застаріли — запитай ще раз 🙂', show_alert: true });
+  await ctx.answerCallbackQuery();
+  await ctx.reply(text, { parse_mode: 'HTML' });
+});
 
 // ---------- Ліги ----------
 
@@ -417,29 +441,55 @@ async function sendLineup(ctx, team) {
       reply_markup: keyboard,
     });
   }
-  // Складів ще немає — коротке текстове пояснення
-  await ctx.reply(formatLineup(team, data), { parse_mode: 'HTML', reply_markup: keyboard });
+  // Складів ще немає — картка з поясненням і матчем
+  const info = !data.match
+    ? { message: 'Зараз немає матчу, для якого відомий склад', match: data.next }
+    : data.notFound
+      ? { message: 'Не вдалося знайти цей матч у базі складів', match: data.match, matchLabel: 'МАТЧ' }
+      : { message: 'Склади ще не оголошені — їх публікують за годину до матчу', match: data.match, matchLabel: 'МАТЧ' };
+  await replyVisual(ctx, {
+    render: () => renderInfoCard({ team, title: 'Склад на матч', ...info }),
+    caption: `📋 <b>${escapeHtml(team.name)}</b> · склад на матч`,
+    text: () => formatLineup(team, data),
+    reply_markup: keyboard,
+  });
 }
 
-// Надсилає картинку-картку. Якщо намалювати не вдалося — нічого страшного,
-// користувач усе одно отримає текст наступним повідомленням
-async function sendCardPhoto(ctx, render) {
-  try {
-    await ctx.replyWithChatAction('upload_photo');
-    const png = await render();
-    await ctx.replyWithPhoto(new InputFile(png, 'card.png'));
-  } catch (error) {
-    console.error('Не вдалося намалювати картку:', error.message);
-  }
-}
 
 async function sendDetails(ctx, team) {
   await ctx.replyWithChatAction('typing');
   const data = await getTeamDetails(team.id);
   const keyboard = teamKeyboard(team.id, 'details', ctx.chat.id);
-  if (data.isLive) keyboard.row().text('🔄 Оновити', `details:${team.id}`);
-  if (data.match && !data.notFound) await sendCardPhoto(ctx, () => renderMatchCard(data));
-  await ctx.reply(formatDetails(team, data), { parse_mode: 'HTML', reply_markup: keyboard });
+  const text = formatDetails(team, data);
+
+  // Матчу немає (або не знайшли) — картка з поясненням і наступним матчем
+  if (!data.match || data.notFound) {
+    return replyVisual(ctx, {
+      render: () =>
+        renderInfoCard({
+          team,
+          title: 'Деталі матчу',
+          message: data.notFound ? 'Не вдалося знайти цей матч у базі подій' : 'Зараз немає матчу, що йде або щойно завершився',
+          match: data.notFound ? data.match : data.next,
+          matchLabel: data.notFound ? 'МАТЧ' : 'НАСТУПНИЙ МАТЧ',
+        }),
+      caption: `⚽ <b>${escapeHtml(team.name)}</b> · деталі матчу`,
+      text: () => text,
+      reply_markup: keyboard,
+    });
+  }
+
+  // Картка матчу, а всі події текстом — за кнопкою «📝 Детально»
+  keyboard.row();
+  if (data.isLive) keyboard.text('🔄 Оновити', `details:${team.id}`).success();
+  detailButton(keyboard, text);
+  const { homeTeam, awayTeam } = data.match;
+  await replyVisual(ctx, {
+    render: () => renderMatchCard(data),
+    caption: `⚽ <b>${escapeHtml(homeTeam.shortName || homeTeam.name)} — ${escapeHtml(awayTeam.shortName || awayTeam.name)}</b> · ${data.isLive ? '🔴 LIVE' : 'деталі матчу'}`,
+    text: () => text,
+    reply_markup: keyboard,
+  });
 }
 
 const SHOW = {
@@ -471,6 +521,7 @@ async function findAndShow(ctx, query, show) {
 bot.callbackQuery(/^(card|squad|lineup|details):(\d+)$/, async (ctx) => {
   const [, action, id] = ctx.match;
   await ctx.answerCallbackQuery({ text: 'Завантажую...' });
+  waiting.delete(waitKey(ctx)); // команду обрано кнопкою — назву вже не чекаємо
   try {
     const team = await getTeam(Number(id)); // інформація про команду (кеш)
     await SHOW[action === 'card' ? 'team' : action](ctx, team);
@@ -656,11 +707,47 @@ function setWaiting(ctx, value) {
   waiting.set(waitKey(ctx), value);
 }
 
+// Швидкий вибір під підказкою: спершу ⭐ мої команди, далі популярні клуби
+const POPULAR_TEAMS = [
+  [57, 'Арсенал'], [86, 'Реал Мадрид'], [81, 'Барселона'], [65, 'Ман Сіті'], [64, 'Ліверпуль'],
+  [5, 'Баварія'], [524, 'ПСЖ'], [109, 'Ювентус'], [108, 'Інтер'],
+];
+const PICK_ACTION = { team: 'card', squad: 'squad', lineup: 'lineup', details: 'details' };
+
+async function quickPicks(ctx, mode) {
+  const keyboard = new InlineKeyboard();
+  if (!PICK_ACTION[mode]) return keyboard; // для порівняння треба дві команди — без швидкого вибору
+  const favoriteIds = getFavorites(ctx.chat.id);
+  // Список команд потрібен лише для назв улюблених; після перезапуску він вантажиться довго —
+  // тоді не чекаємо більше 3 секунд і показуємо тільки популярні клуби
+  const all = favoriteIds.length
+    ? await Promise.race([getAllTeams(), new Promise((resolve) => setTimeout(() => resolve([]), 3000))]).catch(() => [])
+    : [];
+  const favorites = favoriteIds
+    .map((id) => all.find((t) => t.id === id))
+    .filter(Boolean)
+    .map((t) => [t.id, t.shortName || t.name, true]);
+  const picks = [...favorites, ...POPULAR_TEAMS.filter(([id]) => !favorites.some(([f]) => f === id))].slice(0, 9);
+  picks.forEach(([id, name, favorite], i) => {
+    if (i > 0 && i % 3 === 0) keyboard.row();
+    keyboard.text(favorite ? `⭐ ${name}` : name, `${PICK_ACTION[mode]}:${id}`);
+    if (favorite) keyboard.success();
+  });
+  return keyboard;
+}
+
 async function askFor(ctx, mode) {
   setWaiting(ctx, { mode });
+  const isGroup = ctx.chat.type !== 'private';
   // У групі просимо відповісти саме на це повідомлення — інакше бот не побачить відповідь
-  const groupReply = ctx.chat.type !== 'private' ? { reply_markup: { force_reply: true, selective: true } } : {};
-  await ctx.reply(PROMPTS[mode], { parse_mode: 'HTML', ...groupReply });
+  const reply_markup = isGroup ? { force_reply: true, selective: true } : await quickPicks(ctx, mode);
+  const pickHint = !isGroup && PICK_ACTION[mode] ? '\n👇 Або обери команду нижче' : '';
+  await replyVisual(ctx, {
+    render: () => renderPromptCard(mode),
+    caption: PROMPTS[mode] + pickHint,
+    text: () => PROMPTS[mode] + pickHint,
+    reply_markup,
+  });
 }
 
 async function handleQuery(ctx, mode, text) {
@@ -720,14 +807,16 @@ async function runCompare(ctx, text) {
       return;
     }
     const { teamA, teamB } = result;
-    await sendCardPhoto(ctx, () => renderCompareCard(result.comparison));
-    await ctx.reply(result.text, {
-      parse_mode: 'HTML',
-      reply_markup: new InlineKeyboard()
-        .text(`🛡 ${teamA.tla || 'Команда 1'}`, `card:${teamA.id}`)
-        .text(`🛡 ${teamB.tla || 'Команда 2'}`, `card:${teamB.id}`)
-        .row()
-        .text('🏠 Усі ліги', 'menu'),
+    const keyboard = new InlineKeyboard()
+      .text(`🛡 ${teamA.shortName || teamA.tla || 'Команда 1'}`, `card:${teamA.id}`)
+      .text(`🛡 ${teamB.shortName || teamB.tla || 'Команда 2'}`, `card:${teamB.id}`)
+      .row();
+    detailButton(keyboard, result.text).text('🏠 Усі ліги', 'menu').primary();
+    await replyVisual(ctx, {
+      render: () => renderCompareCard(result.comparison),
+      caption: `⚖️ <b>${escapeHtml(teamA.shortName || teamA.name)} — ${escapeHtml(teamB.shortName || teamB.name)}</b> · порівняння`,
+      text: () => result.text,
+      reply_markup: keyboard,
     });
   } catch (error) {
     console.error(error);
