@@ -67,11 +67,16 @@ import {
   leaderboard,
   getSettings,
   updateSettings,
+  getChannels,
+  addChannel,
+  removeChannel,
+  MAX_CHANNELS,
 } from './db.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
 import { startNotifier } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
 import { startDigest, renderDigest, digestKeyboard } from './digest.js';
+import { startNews } from './news.js';
 import { findPlayer, getPlayerById, getPlayerStats, playerTeam, POSITIONS_UA, COUNTRIES_UA } from './players.js';
 
 if (!process.env.BOT_TOKEN || !process.env.FOOTBALL_API_KEY) {
@@ -469,6 +474,77 @@ async function sendToday(ctx) {
 }
 
 bot.command('today', sendToday);
+
+// ---------- 📣 Канал з автопостами ----------
+// Досить додати бота в канал адміністратором з правом публікувати — і канал підключено.
+
+let newsApi = null; // див. startNews() внизу
+
+const CHANNEL_HELP =
+  '📣 <b>Що й коли бот публікуватиме</b> (час київський):\n\n' +
+  '☀️ <b>09:00</b> — матчі дня + учорашні результати\n' +
+  '🏁 <b>Після свистка</b> — картка топ-матчу (великі клуби, українські клуби) і 🇺🇦 голи українців\n' +
+  '📊 <b>Коли тур зіграно</b> — таблиця ліги (АПЛ, Ла Ліга, Бундесліга, Серія A, Ліга 1, ЛЧ, УПЛ)\n' +
+  '📰 <b>11, 14, 17, 20, 22 год</b> — 5 свіжих новин football.ua, про українців — першими\n\n' +
+  '🌙 З 01:00 до 09:00 бот мовчить. Топ-матчів — не більше 6 на день.\n' +
+  'Щоб опублікувати перші пости одразу — /channeltest';
+
+bot.on('my_chat_member', async (ctx) => {
+  const chat = ctx.chat;
+  if (chat.type !== 'channel') return;
+  const member = ctx.myChatMember.new_chat_member;
+  const canPost = member.status === 'administrator' && member.can_post_messages;
+  const tell = (text) => ctx.api.sendMessage(ctx.from.id, text, { parse_mode: 'HTML' }).catch(() => {});
+
+  if (!canPost) {
+    if (removeChannel(chat.id)) {
+      console.log(`📣 Канал «${chat.title}» відключено`);
+      await tell(`📣 Канал «${escapeHtml(chat.title)}» відключено: у бота більше немає права публікувати.`);
+    }
+    return;
+  }
+  const known = getChannels().some((c) => c.id === chat.id);
+  if (!known && getChannels().length >= MAX_CHANNELS) {
+    await tell(`😔 Бот уже веде максимум каналів (${MAX_CHANNELS}). Цей не підключено.`);
+    return;
+  }
+  addChannel(chat.id, { title: chat.title, username: chat.username || null, addedBy: ctx.from.id, addedAt: Date.now() });
+  console.log(`📣 Канал «${chat.title}» підключено`);
+  if (!known) await tell(`✅ Канал «${escapeHtml(chat.title)}» підключено!\n\n${CHANNEL_HELP}`);
+});
+
+bot.command('channel', async (ctx) => {
+  const mine = getChannels().filter((c) => c.addedBy === ctx.from?.id);
+  const status = mine.length
+    ? `✅ Підключено: ${mine.map((c) => `«${escapeHtml(c.title)}»`).join(', ')}\n\n`
+    : '📣 <b>Як підключити свій канал</b>\n' +
+      '1. Створи канал у Telegram (або відкрий свій)\n' +
+      '2. Канал → Адміністратори → Додати адміністратора → знайди мене\n' +
+      '3. Залиш право «Публікувати повідомлення» і збережи\n' +
+      'Я напишу тобі сюди, коли канал підключиться.\n\n';
+  await ctx.reply(status + CHANNEL_HELP, { parse_mode: 'HTML' });
+});
+
+bot.command('channeltest', async (ctx) => {
+  const mine = getChannels().filter((c) => c.addedBy === ctx.from?.id);
+  if (!mine.length) {
+    await ctx.reply(
+      '📣 Спершу додай мене в свій канал: <b>Канал → Адміністратори → Додати адміністратора</b> → знайди бота ' +
+        'і залиш право «Публікувати повідомлення». Тоді я напишу тобі тут.',
+      { parse_mode: 'HTML' }
+    );
+    return;
+  }
+  if (!newsApi) return ctx.reply('⏳ Бот ще запускається, спробуй за хвилину.');
+  await ctx.reply(`⏳ Публікую в: ${mine.map((c) => `«${escapeHtml(c.title)}»`).join(', ')}…`, { parse_mode: 'HTML' });
+  try {
+    const done = await newsApi.postNow(mine);
+    await ctx.reply(`✅ Готово: ${done.join(', ')}.\n\n${CHANNEL_HELP.replace(/\n\nЩоб опублікувати.*$/s, '')}`, { parse_mode: 'HTML' });
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ Не вийшло: ${escapeHtml(error.message)}`);
+  }
+});
 
 bot.callbackQuery('live', async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Завантажую...' });
@@ -1234,6 +1310,7 @@ await safely('меню команд', () => bot.api.setMyCommands([
   { command: 'settings', description: '⚙️ Часовий пояс і сповіщення' },
   { command: 'today', description: '☀️ Матчі на сьогодні' },
   { command: 'player', description: '👤 Картка гравця: /player Мбаппе' },
+  { command: 'channel', description: '📣 Свій канал з автопостами' },
   { command: 'help', description: '❓ Допомога' },
 ]));
 
@@ -1273,7 +1350,7 @@ process.once('SIGINT', shutdown);
 async function startPolling() {
   for (let attempt = 1; !stopping; attempt++) {
     try {
-      runner = run(bot, { runner: { fetch: { allowed_updates: ['message', 'callback_query', 'inline_query'] } } });
+      runner = run(bot, { runner: { fetch: { allowed_updates: ['message', 'callback_query', 'inline_query', 'my_chat_member'] } } });
       if (attempt === 1 || runner.isRunning()) console.log('✅ Бот запущений! Напиши йому /start у Telegram');
       await runner.task();
       if (stopping) return; // нормальна зупинка
@@ -1296,6 +1373,7 @@ getAllTeams()
 startNotifier(bot);
 startTracker(bot);
 startDigest(bot);
+newsApi = startNews(bot);
 
 // Випадкова помилка в асинхронному коді не повинна вбивати весь процес
 process.on('unhandledRejection', (error) => console.error('Необроблена помилка:', error));

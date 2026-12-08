@@ -7,6 +7,8 @@
 //   points:      { "<chatId>": { "<userId>": {name, points, exact, outcome, played} } }
 //   notified:    { "<matchId>": { chats, score, final, time } } — що вже надіслали
 //   settings:    { "<chatId>": { tz, remind, lineups, goals, final } } — налаштування чату
+//   channels:    { "<channelId>": { title, addedBy, addedAt } } — канали з автопостами
+//   news:        { morningDay, newsSlot, results, tables, seenNews, ... } — що вже опублікували в каналах
 
 import fs from 'fs';
 import path from 'path';
@@ -15,7 +17,7 @@ import path from 'path';
 export const DATA_DIR = process.env.DATA_DIR || path.join(import.meta.dirname, 'data');
 const FILE = path.join(DATA_DIR, 'db.json');
 
-const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {} };
+const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {} };
 
 function load() {
   try {
@@ -162,4 +164,29 @@ export function leaderboard(chatId) {
   return Object.values(db.points[chatId] || {}).sort(
     (a, b) => b.points - a.points || b.exact - a.exact || a.played - b.played
   );
+}
+
+// ---------- 📣 Канали з автопостами ----------
+
+export const MAX_CHANNELS = 3;
+
+export function getChannels() {
+  return Object.entries(db.channels).map(([id, c]) => ({ id: Number(id), ...c }));
+}
+
+export function addChannel(id, info) {
+  db.channels[id] = { ...db.channels[id], ...info };
+  save();
+}
+
+export function removeChannel(id) {
+  if (!db.channels[id]) return false;
+  delete db.channels[id];
+  save();
+  return true;
+}
+
+// Стан автопостів (один на всі канали — пости однакові). Змінюємо на місці, потім save()
+export function newsState() {
+  return db.news;
 }

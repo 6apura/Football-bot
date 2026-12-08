@@ -399,6 +399,13 @@ export async function getMatchesAround() {
   return [...linkMatches(data.matches), ...other];
 }
 
+// Усі матчі одного туру — щоб зрозуміти, чи тур уже зіграно (для поста з таблицею)
+export async function getMatchdayMatches(code, matchday) {
+  if (isSdb(code)) return (await sdb.getAllMatches()).filter((m) => m.competition.code === code && m.matchday === matchday);
+  const data = await request(`/competitions/${code}/matches?matchday=${matchday}`, 10 * 60 * 1000);
+  return data.matches;
+}
+
 // ---------- 🏆 Плей-оф Ліги чемпіонів ----------
 
 export const KNOCKOUT_STAGES = ['PLAYOFFS', 'LAST_16', 'QUARTER_FINALS', 'SEMI_FINALS', 'FINAL'];

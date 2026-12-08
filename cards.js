@@ -1339,11 +1339,12 @@ export async function renderInfoCard({ team, title, message, match, matchLabel }
 
 // ---------- ☀️ Дайджест «Сьогодні грають» ----------
 
-export async function renderDigestCard({ dateLabel, favorites, groups, more }) {
+// title — «СЬОГОДНІ» для анонсу, «РЕЗУЛЬТАТИ» для підсумків дня в каналі
+export async function renderDigestCard({ dateLabel, favorites, groups, more, title = 'СЬОГОДНІ' }) {
   const flat = [...favorites, ...groups.flatMap(([, list]) => list)];
   const crests = await crestPairs(flat);
   let body =
-    text(48, 82, 'СЬОГОДНІ', { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
+    text(48, 82, title, { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
     text(W - 48, 82, `${dateLabel} · ${cityOfTz()}`, { size: 22, weight: 500, color: C.muted, anchor: 'end', maxWidth: 700 });
   let y = 150;
   let i = 0;
@@ -1353,7 +1354,7 @@ export async function renderDigestCard({ dateLabel, favorites, groups, more }) {
       const finished = m.status === 'FINISHED';
       const score = `${m.score.fullTime.home ?? 0} : ${m.score.fullTime.away ?? 0}`;
       body += matchRow(y, m, crests[i++], {
-        left: live ? 'LIVE' : finished ? 'фінал' : '',
+        left: live ? 'LIVE' : finished && title === 'СЬОГОДНІ' ? 'фінал' : '',
         leftColor: live ? C.red : C.muted,
         center: live ? C.red : finished ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.1)',
         centerColor: live || finished ? C.white : C.gold,
@@ -1374,7 +1375,8 @@ export async function renderDigestCard({ dateLabel, favorites, groups, more }) {
     rows(list);
   }
   if (more > 0) {
-    body += text(W / 2, y + 6, `ще матчів сьогодні: ${more} — дивись розклад ліг`, { size: 22, weight: 600, color: C.muted });
+    const label = title === 'СЬОГОДНІ' ? `ще матчів сьогодні: ${more} — дивись розклад ліг` : `і ще матчів: ${more}`;
+    body += text(W / 2, y + 6, label, { size: 22, weight: 600, color: C.muted });
     y += 36;
   }
   return toPng(svgDoc(y + 50, body));
@@ -1550,4 +1552,53 @@ export async function renderBracketCard({ matches, table = [], season }) {
   block('ОДРАЗУ В 1/8 ФІНАЛУ (ЗАРАЗ)', 0, 8, C.green);
   block('РАУНД ПЛЕЙ-ОФ (ЗАРАЗ)', 8, 24, '#3b82f6');
   return toPng(svgDoc(y + 40, body));
+}
+
+// ---------- 📰 Новини для каналу ----------
+
+// Розбиває текст на рядки, що влазять у ширину (ширину букви оцінюємо приблизно)
+function wrapLines(value, maxWidth, size, maxLines) {
+  const maxChars = Math.floor(maxWidth / (size * 0.56));
+  const lines = [];
+  let line = '';
+  for (const word of String(value).split(/\s+/)) {
+    if (!line) line = word;
+    else if ((line + ' ' + word).length <= maxChars) line += ' ' + word;
+    else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length > maxLines) {
+    lines.length = maxLines;
+    lines[maxLines - 1] = fit(lines[maxLines - 1] + ' …', maxWidth, size * 0.9);
+  }
+  return lines;
+}
+
+// Маленький прапор України (емодзі шрифт не малює)
+const uaFlag = (x, y) =>
+  `<rect x="${x}" y="${y}" width="34" height="12" rx="2" fill="#0057b7"/>` +
+  `<rect x="${x}" y="${y + 12}" width="34" height="12" rx="2" fill="#ffd700"/>`;
+
+// items: [{ title, time: 'HH:MM', ukrainian }]
+export async function renderNewsCard({ items, source, dateLabel }) {
+  let body = listHeader('Новини футболу', `${dateLabel} · ${source}`);
+  let y = 130;
+  items.forEach((item, i) => {
+    const lines = wrapLines(item.title, W - 260, 30, 3);
+    const h = 40 + lines.length * 40 + 34;
+    body += `<rect x="40" y="${y}" width="${W - 80}" height="${h}" rx="18" fill="#fff" opacity="0.05"/>`;
+    body += `<circle cx="96" cy="${y + 50}" r="26" fill="${C.gold}"/>` + text(96, y + 60, String(i + 1), { size: 28, weight: 800, color: '#1a1a1a' });
+    lines.forEach((line, j) => {
+      body += text(150, y + 58 + j * 40, line, { size: 30, weight: 700, anchor: 'start' });
+    });
+    const metaY = y + 58 + lines.length * 40 + 2;
+    body += text(150, metaY, item.time, { size: 20, weight: 600, color: C.muted, anchor: 'start' });
+    if (item.ukrainian) body += uaFlag(225, metaY - 19) + text(270, metaY, 'УКРАЇНЦІ', { size: 18, weight: 800, color: C.gold, anchor: 'start', spacing: 2 });
+    y += h + 16;
+  });
+  body += text(W / 2, y + 26, 'Повні тексти — за посиланнями в описі поста', { size: 20, weight: 500, color: C.muted });
+  return toPng(svgDoc(y + 90, body));
 }
