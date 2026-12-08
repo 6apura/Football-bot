@@ -985,7 +985,7 @@ async function runCompare(ctx, text) {
       .text(`🛡 ${teamA.shortName || teamA.tla || 'Команда 1'}`, `card:${teamA.id}`)
       .text(`🛡 ${teamB.shortName || teamB.tla || 'Команда 2'}`, `card:${teamB.id}`)
       .row();
-    detailButton(keyboard, result.text).text('🏠 Усі ліги', 'menu').primary();
+    keyboard.text('🏠 Усі ліги', 'menu').primary();
     await replyVisual(ctx, {
       render: () => renderCompareCard(result.comparison),
       caption: `⚖️ <b>${escapeHtml(teamA.shortName || teamA.name)} — ${escapeHtml(teamB.shortName || teamB.name)}</b> · порівняння`,

@@ -121,7 +121,11 @@ export async function compareTeams(teamA, teamB) {
   let headToHead = [];
   if (anyMatch) {
     try {
-      headToHead = (await getHeadToHead(anyMatch.id)).slice(-5).reverse();
+      // Найсвіжіші 5 — першими (API віддає їх у різному порядку)
+      headToHead = (await getHeadToHead(anyMatch.id))
+        .filter((m) => m.status === 'FINISHED')
+        .sort((a, b) => new Date(b.utcDate) - new Date(a.utcDate))
+        .slice(0, 5);
     } catch {
       headToHead = []; // не критично, порівняння покажемо й без цього
     }

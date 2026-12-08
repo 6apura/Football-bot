@@ -326,12 +326,21 @@ function formRow(x, y, form, anchor) {
     .join('');
 }
 
-export async function renderCompareCard({ teamA, teamB, statsA, statsB, posA, posB, nextMatch, prediction }) {
+// Коротка назва ліги під назвою команди: «1 місце · Ла Ліга»
+const LEAGUE_SHORT = { PL: 'АПЛ', PD: 'Ла Ліга', BL1: 'Бундесліга', SA: 'Серія A', FL1: 'Ліга 1', CL: 'Ліга чемпіонів' };
+const placeLabel = (pos) => (pos ? `${pos.position} місце · ${LEAGUE_SHORT[pos.league] || pos.league}` : '');
+
+export async function renderCompareCard({ teamA, teamB, statsA, statsB, posA, posB, nextMatch, headToHead = [], prediction }) {
   let body =
     text(48, 72, 'ПОРІВНЯННЯ КОМАНД', { size: 24, weight: 800, color: C.gold, anchor: 'start', spacing: 2 }) +
     (nextMatch ? badge(W - 48, 72, formatDate(nextMatch.utcDate), 'rgba(255,255,255,0.15)') : '') +
     (await teamsHeader(teamA, teamB, 110)) +
-    text(W / 2, 215, 'VS', { size: 64, weight: 800, color: C.gold });
+    text(W / 2, 215, 'VS', { size: 64, weight: 800, color: C.gold }) +
+    text(240, 356, placeLabel(posA), { size: 20, weight: 600, color: C.muted }) +
+    text(960, 356, placeLabel(posB), { size: 20, weight: 600, color: C.muted });
+  // Де грають: вдома в когось або нейтральне поле
+  const venue = nextMatch ? `${teamName(nextMatch.homeTeam)} вдома` : 'нейтральне поле';
+  body += text(W / 2, 265, venue, { size: 20, weight: 600, color: C.muted, maxWidth: 360 });
 
   // Шанси на перемогу: три великі числа + кольорова шкала
   const p = prediction;
@@ -369,7 +378,6 @@ export async function renderCompareCard({ teamA, teamB, statsA, statsB, posA, po
   // Таблиця показників: краще значення підсвічуємо
   y += 40;
   const rows = [
-    ['Місце в лізі', posA?.position ?? '—', posB?.position ?? '—', 'low'],
     ['Очок за гру', statsA.pointsPerGame.toFixed(2), statsB.pointsPerGame.toFixed(2), 'high'],
     ['Забиває за гру', statsA.scoredPerGame.toFixed(2), statsB.scoredPerGame.toFixed(2), 'high'],
     ['Пропускає за гру', statsA.concededPerGame.toFixed(2), statsB.concededPerGame.toFixed(2), 'low'],
@@ -400,7 +408,39 @@ export async function renderCompareCard({ teamA, teamB, statsA, statsB, posA, po
     text(W / 2, ry, 'Форма', { size: 24, weight: 500, color: C.muted }) +
     formRow(W - 110, ry - 8, statsB.form, 'end');
 
-  const height = y + panelH + 80;
+  y += panelH + 40;
+
+  // Особисті зустрічі: хто переміг — зеленим для команди A, бірюзовим для B
+  if (headToHead.length) {
+    body += sectionTitle(y + 20, 'ОСОБИСТІ ЗУСТРІЧІ');
+    y += 56;
+    const crests = await Promise.all(
+      headToHead.map((m) => Promise.all([loadCrest(m.homeTeam.crest), loadCrest(m.awayTeam.crest)]))
+    );
+    headToHead.forEach((m, i) => {
+      const home = m.score.fullTime.home ?? 0;
+      const away = m.score.fullTime.away ?? 0;
+      const winnerId = home > away ? m.homeTeam.id : away > home ? m.awayTeam.id : null;
+      const center = winnerId === teamA.id ? '#a8841f' : winnerId === teamB.id ? '#2a8f86' : '#475569';
+      body += matchRow(y, m, crests[i], {
+        left: new Date(m.utcDate).toLocaleDateString('uk-UA', { timeZone: currentTz(), day: '2-digit', month: '2-digit', year: '2-digit' }),
+        center,
+        centerColor: C.white,
+        centerText: `${home}:${away}`,
+      });
+      y += 74;
+    });
+    y += 10;
+  }
+
+  // Чесне пояснення моделі
+  body +=
+    text(W / 2, y + 30, 'Оцінка за моделлю Пуассона: атака й захист в останніх матчах + перевага свого поля.', {
+      size: 18, weight: 500, color: C.muted, maxWidth: W - 120,
+    }) +
+    text(W / 2, y + 58, 'Не враховує травми й мотивацію. Не порада для ставок.', { size: 18, weight: 500, color: C.muted });
+
+  const height = y + 130;
   return toPng(svgDoc(height, body));
 }
 

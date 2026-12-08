@@ -334,7 +334,7 @@ export function formatCompare({ teamA, teamB, statsA, statsB, posA, posB, nextMa
 
   // Таблиця порівняння (моноширинна, щоб колонки стояли рівно)
   const row = (label, a, b) => `${label.padEnd(13)}${String(a).padStart(7)}${String(b).padStart(7)}`;
-  const pos = (p) => (p ? `${p.position} ${p.league}` : '—');
+  const pos = (p) => (p ? `${p.position}` : '—');
   const fixed = (n) => n.toFixed(2);
   const record = (s) => `${s.wins}-${s.draws}-${s.losses}`;
   const table = [
