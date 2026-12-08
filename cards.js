@@ -1602,3 +1602,50 @@ export async function renderNewsCard({ items, source, dateLabel }) {
   body += text(W / 2, y + 26, 'Повні тексти — за посиланнями в описі поста', { size: 20, weight: 500, color: C.muted });
   return toPng(svgDoc(y + 90, body));
 }
+
+// ---------- 🔥 Гаряча новина ----------
+
+// Одна важлива новина: червона позначка, великий заголовок, фото гравця праворуч (якщо знайшли)
+export async function renderHotCard({ title, description, tag, time, source, photoUrl }) {
+  const photo = photoUrl ? await loadCrest(photoUrl) : null;
+  const H = 675;
+  const textW = photo ? 690 : 760;
+  let body = '';
+
+  if (!photo) {
+    // Без фото — великий напівпрозорий вогник праворуч
+    body += `<g transform="translate(830 150) scale(9)" opacity="0.16"><path d="M8 40C-1 36-4 26 1 18c1 5 4 7 6 7C5 17 10 10 16 7c-1 6 2 9 5 12 3 3 4 9 0 15-2 3-6 6-13 6z" fill="${C.red}"/></g>`;
+  } else {
+    body += `<defs><radialGradient id="hotspot" cx="0.5" cy="0.5" r="0.55"><stop offset="0" stop-color="${C.red}" stop-opacity="0.35"/><stop offset="1" stop-color="${C.red}" stop-opacity="0"/></radialGradient></defs>`;
+    body += `<circle cx="975" cy="400" r="300" fill="url(#hotspot)"/>`;
+    body += `<image href="${photo}" x="770" y="70" width="410" height="${H - 70}" preserveAspectRatio="xMidYMax meet"/>`;
+  }
+
+  // Позначки: ГАРЯЧЕ + тип новини
+  const hotW = 190;
+  body += `<rect x="48" y="48" width="${hotW}" height="48" rx="24" fill="${C.red}"/>`;
+  body += `<path d="M78 86c-9-4-12-14-7-22 1 5 4 7 6 7-2-8 3-15 9-18-1 6 2 9 5 12 3 3 4 9 0 15-2 3-6 6-13 6z" fill="#fff"/>`;
+  body += text(110, 81, 'ГАРЯЧЕ', { size: 24, weight: 800, anchor: 'start', spacing: 2 });
+  if (tag) {
+    const tagW = tag.length * 17 + 48;
+    body += `<rect x="${48 + hotW + 14}" y="48" width="${tagW}" height="48" rx="24" fill="#fff" opacity="0.12"/>`;
+    body += text(48 + hotW + 14 + tagW / 2, 81, tag, { size: 22, weight: 800, color: C.gold, spacing: 2 });
+  }
+
+  // Заголовок і короткий опис
+  const titleLines = wrapLines(title, textW, 48, 4);
+  let y = 175;
+  for (const line of titleLines) {
+    body += text(48, y, line, { size: 48, weight: 800, anchor: 'start' });
+    y += 60;
+  }
+  if (description) {
+    y += 10;
+    for (const line of wrapLines(description, textW, 26, 4 - Math.max(0, titleLines.length - 2))) {
+      body += text(48, y, line, { size: 26, weight: 500, color: C.muted, anchor: 'start' });
+      y += 38;
+    }
+  }
+  body += text(48, H - 48, `${time} · ${source}`, { size: 22, weight: 600, color: C.muted, anchor: 'start' });
+  return toPng(svgDoc(H, body));
+}

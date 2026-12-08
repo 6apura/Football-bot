@@ -8,7 +8,7 @@ import * as sdb from './sportsdb.js';
 import { getScorers, findTeam, LEAGUES } from './football.js';
 
 // Як українською зазвичай пишуть прізвище → як шукати
-const ALIASES = {
+export const ALIASES = {
   мбаппе: 'Mbappe', мбапе: 'Mbappe', голанд: 'Haaland', холанд: 'Haaland', хааланд: 'Haaland', салах: 'Salah',
   кейн: 'Harry Kane', ямаль: 'Yamal', мессі: 'Messi', роналду: 'Cristiano Ronaldo', беллінгем: 'Bellingham',
   белінгем: 'Bellingham', вінісіус: 'Vinicius', мудрик: 'Mudryk', зінченко: 'Zinchenko', довбик: 'Dovbyk',
@@ -19,6 +19,8 @@ const ALIASES = {
   одегор: 'Odegaard', палмер: 'Cole Palmer', фоден: 'Foden', родрі: 'Rodri', гвардіол: 'Gvardiol',
   лаутаро: 'Lautaro', дембеле: 'Dembele', кварацхелія: 'Kvaratskhelia', осімхен: 'Osimhen', гірассі: 'Guirassy',
   гекокереш: 'Gyokeres', дьокереш: 'Gyokeres', ісак: 'Isak', вальверде: 'Valverde', куртуа: 'Courtois',
+  ярмолюк: 'Yarmoliuk', бондар: 'Valeriy Bondar', різник: 'Riznyk', бражко: 'Brazhko', яремчук: 'Yaremchuk',
+  ребров: 'Rebrov', неймар: 'Neymar', гюлер: 'Arda Guler', вітінья: 'Vitinha',
 };
 
 const TRANSLIT = {

@@ -3,6 +3,7 @@
 //   ☀️ 09:00 — анонс «Сьогодні грають» + «Результати вчора» (альбом із двох карток)
 //   🏁 одразу після фінального свистка — картка топ-матчу (великі клуби, українські клуби, голи українців)
 //   📊 коли тур зіграно повністю — турнірна таблиця ліги
+//   🔥 одразу — гарячі новини про футболістів (трансфер, травма, контракт…) українців і зірок, до 5 на день
 //   📰 11:00, 14:00, 17:00, 20:00, 22:00 — добірка з 5 свіжих новин football.ua (новини про українців — першими)
 //
 // Час — київський. Уночі (01:00–09:00) нічого не публікуємо, щоб не будити підписників.
@@ -11,7 +12,8 @@
 import { InputFile, InputMediaBuilder } from 'grammy';
 import { getMatchesAround, getMatchdayMatches, getStandings, LEAGUES } from './football.js';
 import { getMatchEvents, budgetLeft } from './lineups.js';
-import { renderDigestCard, renderMatchCard, renderStandingsCard, renderNewsCard } from './cards.js';
+import { renderDigestCard, renderMatchCard, renderStandingsCard, renderNewsCard, renderHotCard } from './cards.js';
+import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
 import { getChannels, removeChannel, newsState, save } from './db.js';
 import { withTz } from './settings.js';
@@ -111,6 +113,7 @@ export function parseRss(xml) {
     title: tag(item, 'title'),
     link: tag(item, 'link'),
     time: parseDate(tag(item, 'pubDate')),
+    description: tag(item, 'description').replace(/<[^>]+>/g, ''),
   }));
 }
 
@@ -131,6 +134,55 @@ export function pickNews(items, seen, now = Date.now()) {
     .map((n) => ({ ...n, ukrainian: UA_NEWS.test(n.title), score: score(n) }))
     .sort((a, b) => b.score - a.score || b.time - a.time)
     .slice(0, NEWS_PER_POST);
+}
+
+// ---------- 🔥 Гарячі новини ----------
+
+// Тип події (перший, що підійшов). Без події новина не гаряча — це чутки чи інтерв'ю
+const HOT_TYPES = [
+  ['ТРАВМА', /травм|пошкодж|операці|вибув на|вибуде/i],
+  ['КОНТРАКТ', /контракт|продовжив угоду/i],
+  ['ТРАНСФЕР', /перейш|перехід|перейде|трансфер|оренд|викуп|продан|продав|придбав|приєднав|став гравцем|here we go/i],
+  ['НАГОРОДА', /визнали найкращ|найкращим гравцем|золот\w* м'яч|нагород|приз /i],
+  ['ТРЕНЕР', /звільн|відставк|призначен|очолив|новим тренером|головним тренером/i],
+  ['ДИСКВАЛІФІКАЦІЯ', /дискваліф|покаран|штраф/i],
+  ['РЕКОРД', /рекорд|вперше в історії/i],
+  ["КАР'ЄРА", /завершив кар|завершить кар|завершує кар/i],
+];
+// Подія вже сталася (а не «може», «цікавиться»)
+const HOT_DONE = /офіційно|підписав|перейшов|продан|придбав|визнали|отримав|виграв|став гравцем|травмув|травму|пошкодж|операці|вибув|звільн|відставк|призначен|очолив|дискваліф|рекорд|завершив кар|продовжив/i;
+const HOT_PER_DAY = 5;
+const HOT_GAP = 40 * MINUTE;
+
+// Зірки: «мбаппе» → Mbappe. Шукаємо початок слова, щоб «Ямаля», «Довбика» теж знаходились
+const STARS = Object.entries(ALIASES).map(([key, latin]) => [key.replace(/ь$/, ''), latin]);
+const LETTER = "а-яіїєґ'’";
+function starIn(title) {
+  const t = title.toLowerCase();
+  for (const [stem, latin] of STARS) {
+    const i = t.indexOf(stem);
+    if (i !== -1 && (i === 0 || !new RegExp(`[${LETTER}]`).test(t[i - 1]))) return latin;
+  }
+  return null;
+}
+
+// { tag, score, star } або null, якщо новина не гаряча
+export function hotInfo(item) {
+  if (BETTING.test(item.title)) return null;
+  const type = HOT_TYPES.find(([, re]) => re.test(item.title));
+  if (!type) return null;
+  const star = starIn(item.title);
+  const ukrainian = UA_NEWS.test(item.title);
+  const score = (ukrainian ? 3 : 0) + (star ? 2 : 0) + (BIG_NEWS.test(item.title) ? 1 : 0) + (HOT_DONE.test(item.title) ? 1 : 0);
+  return score >= 3 ? { tag: type[0], score, star, ukrainian } : null;
+}
+
+// Фото гравця з TheSportsDB (не чекаємо довше 20 с — без фото теж гарно)
+async function playerPhoto(latin) {
+  if (!latin) return null;
+  const found = await Promise.race([findPlayer(latin), new Promise((r) => setTimeout(() => r(null), 20000))]).catch(() => null);
+  const p = found?.player;
+  return p?.strCutout || p?.strRender || null;
 }
 
 // Підпис до картки новин: заголовки-посилання. Telegram дозволяє до 1024 символів
@@ -281,6 +333,37 @@ export function startNews(bot) {
     return true;
   }
 
+  // 🔥 Найгарячіша свіжа новина окремим постом. maxAge — наскільки старою може бути
+  async function postHot(state, channels, maxAge = HOUR) {
+    const seen = new Set(state.seenNews || []);
+    const now = Date.now();
+    const best = (await fetchNews())
+      .filter((n) => n.title && n.link && !seen.has(n.link) && now - n.time < maxAge)
+      .map((n) => ({ ...n, hot: hotInfo(n) }))
+      .filter((n) => n.hot)
+      .sort((a, b) => b.hot.score - a.hot.score || b.time - a.time)[0];
+    if (!best) return false;
+
+    state.seenNews = [best.link, ...(state.seenNews || [])].slice(0, 300); // і в добірку вже не потрапить
+    save();
+    const time = new Date(best.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+    const png = await renderHotCard({
+      title: best.title,
+      description: best.description,
+      tag: best.hot.tag,
+      time,
+      source: RSS_SOURCE,
+      photoUrl: await playerPhoto(best.hot.star),
+    });
+    const tags = ['#гаряче', best.hot.ukrainian ? '#українці' : null, best.hot.tag === 'ТРАНСФЕР' ? '#трансфери' : null].filter(Boolean);
+    const caption =
+      `🔥 <b>${escape(best.title)}</b>\n\n` +
+      (best.description ? `${escape(best.description.slice(0, 600))}\n\n` : '') +
+      `<a href="${escape(best.link)}">Читати на ${RSS_SOURCE}</a> · ${tags.join(' ')}`;
+    await postPhoto(png, caption, channels);
+    return true;
+  }
+
   let running = false;
 
   async function check() {
@@ -342,6 +425,21 @@ export function startNews(bot) {
         }
       }
 
+      // 🔥 Гарячі новини: перевіряємо RSS раз на 10 хв
+      if (state.hotDay !== today) [state.hotDay, state.hotCount] = [today, 0];
+      if (
+        channels.length && awake(hour) && hour !== 0 &&
+        state.hotCount < HOT_PER_DAY &&
+        now - (state.lastHot || 0) > HOT_GAP &&
+        now - (state.hotCheck || 0) > 10 * MINUTE
+      ) {
+        state.hotCheck = now;
+        if (await postHot(state, channels)) {
+          state.hotCount++;
+          state.lastHot = now;
+        }
+      }
+
       // 📰 Новини за розкладом
       const slot = `${today}:${hour}`;
       if (channels.length && NEWS_HOURS.includes(hour) && state.newsSlot !== slot) {
@@ -372,6 +470,7 @@ export function startNews(bot) {
       const state = newsState();
       const results = [];
       results.push((await morning(channels)) ? '☀️ анонс і результати' : '☀️ сьогодні й учора матчів не було');
+      results.push((await postHot(state, channels, 12 * HOUR)) ? '🔥 гаряча новина' : '🔥 гарячих новин зараз немає');
       results.push((await postNews(state, channels)) ? '📰 новини' : '📰 свіжих новин замало');
       return results;
     },
