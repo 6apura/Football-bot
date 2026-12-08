@@ -1595,8 +1595,10 @@ export async function renderNewsCard({ items, source, dateLabel }) {
       body += text(150, y + 58 + j * 40, line, { size: 30, weight: 700, anchor: 'start' });
     });
     const metaY = y + 58 + lines.length * 40 + 2;
-    body += text(150, metaY, item.time, { size: 20, weight: 600, color: C.muted, anchor: 'start' });
-    if (item.ukrainian) body += uaFlag(225, metaY - 19) + text(270, metaY, 'УКРАЇНЦІ', { size: 18, weight: 800, color: C.gold, anchor: 'start', spacing: 2 });
+    const meta = item.source ? `${item.time} · ${item.source}` : item.time;
+    body += text(150, metaY, meta, { size: 20, weight: 600, color: C.muted, anchor: 'start' });
+    const flagX = 150 + meta.length * 11.5 + 20;
+    if (item.ukrainian) body += uaFlag(flagX, metaY - 19) + text(flagX + 45, metaY, 'УКРАЇНЦІ', { size: 18, weight: 800, color: C.gold, anchor: 'start', spacing: 2 });
     y += h + 16;
   });
   body += text(W / 2, y + 26, 'Повні тексти — за посиланнями в описі поста', { size: 20, weight: 500, color: C.muted });
@@ -1648,4 +1650,49 @@ export async function renderHotCard({ title, description, tag, time, source, pho
   }
   body += text(48, H - 48, `${time} · ${source}`, { size: 22, weight: 600, color: C.muted, anchor: 'start' });
   return toPng(svgDoc(H, body));
+}
+
+// ---------- 🇺🇦 Українці в Європі за тиждень ----------
+
+// rows: [{ ua, photo, team, teamLogo, apps, minutes, goals, assists, rating }]
+export async function renderUkrainiansCard({ rows, weekLabel }) {
+  const shown = rows.slice(0, 12);
+  const [photos, logos] = await Promise.all([
+    Promise.all(shown.map((r) => loadCrest(r.photo))),
+    Promise.all(shown.map((r) => loadCrest(r.teamLogo))),
+  ]);
+  const ROW = 92;
+  const COLS = [['ІГРИ', 700], ['ХВ', 790], ['ГОЛИ', 885], ['АСИСТ', 985], ['ОЦІНКА', 1090]];
+
+  let body =
+    uaFlag(48, 52) + `<rect x="48" y="52" width="46" height="32" rx="4" fill="none"/>` +
+    text(98, 78, 'УКРАЇНЦІ В ЄВРОПІ', { size: 34, weight: 800, color: C.gold, anchor: 'start', spacing: 1 }) +
+    text(W - 48, 78, weekLabel, { size: 22, weight: 500, color: C.muted, anchor: 'end' });
+  for (const [label, x] of COLS) body += text(x, 140, label, { size: 18, weight: 800, color: C.muted, spacing: 2 });
+
+  let y = 160;
+  shown.forEach((r, i) => {
+    const cy = y + ROW / 2;
+    body += `<rect x="40" y="${y}" width="${W - 80}" height="${ROW - 10}" rx="16" fill="#fff" opacity="${i % 2 ? 0.035 : 0.06}"/>`;
+    // Фото гравця в кружечку
+    body += `<clipPath id="ph${i}"><circle cx="100" cy="${cy - 5}" r="32"/></clipPath><circle cx="100" cy="${cy - 5}" r="33" fill="#fff" opacity="0.12"/>`;
+    if (photos[i]) body += `<image href="${photos[i]}" x="68" y="${cy - 37}" width="64" height="64" clip-path="url(#ph${i})" preserveAspectRatio="xMidYMid slice"/>`;
+    body += text(150, cy - 10, r.ua, { size: 28, weight: 800, anchor: 'start', maxWidth: 420 });
+    if (logos[i]) body += `<image href="${logos[i]}" x="150" y="${cy + 2}" width="24" height="24" preserveAspectRatio="xMidYMid meet"/>`;
+    body += text(logos[i] ? 182 : 150, cy + 21, r.team, { size: 20, weight: 600, color: C.muted, anchor: 'start', maxWidth: 420 });
+
+    const val = (x, v, color = C.white) => text(x, cy + 4, String(v), { size: 30, weight: 800, color });
+    body += val(700, r.apps) + val(790, r.minutes, C.muted);
+    body += val(885, r.goals, r.goals ? C.gold : C.muted) + val(985, r.assists, r.assists ? C.teal : C.muted);
+    if (r.rating) {
+      const color = r.rating >= 7.5 ? C.green : r.rating >= 6.5 ? '#a8841f' : '#64748b';
+      body += `<rect x="1050" y="${cy - 24}" width="80" height="40" rx="12" fill="${color}"/>` + text(1090, cy + 4, r.rating.toFixed(1), { size: 24, weight: 800 });
+    } else body += val(1090, '—', C.muted);
+    y += ROW;
+  });
+  if (rows.length > shown.length) {
+    body += text(W / 2, y + 20, `і ще ${rows.length - shown.length}`, { size: 22, weight: 600, color: C.muted });
+    y += 40;
+  }
+  return toPng(svgDoc(y + 60, body));
 }

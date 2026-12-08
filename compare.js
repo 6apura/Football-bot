@@ -16,7 +16,7 @@ const AWAY_PENALTY = 0.9;
 const PRIOR_GAMES = 5;
 
 // Статистика команди за останні матчі
-function teamStats(teamId, matches) {
+export function teamStats(teamId, matches) {
   const recent = matches.slice(-LAST_MATCHES);
   let wins = 0, draws = 0, losses = 0, scored = 0, conceded = 0;
   const form = [];
@@ -57,7 +57,7 @@ function poisson(k, lambda) {
 }
 
 // home: 'A' | 'B' | null (нейтральне поле, якщо матчу між ними немає в розкладі)
-function predict(a, b, home) {
+export function predict(a, b, home) {
   const clamp = (x) => Math.min(Math.max(x, 0.2), 4);
   let goalsA = LEAGUE_AVG * a.attack * b.defence;
   let goalsB = LEAGUE_AVG * b.attack * a.defence;

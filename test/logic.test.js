@@ -1,0 +1,60 @@
+import './_env.js';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { predictionPoints } from '../notifier.js';
+import { predict, teamStats } from '../compare.js';
+import { searchTermsFor } from '../players.js';
+import { weekKey, sameClub, weekSummary } from '../ukrainians.js';
+
+const match = (home, away) => ({ score: { fullTime: { home, away } } });
+
+test('Прогнози: 3 за точний рахунок, 1 за результат, 0 — мимо', () => {
+  assert.equal(predictionPoints({ home: 2, away: 1 }, match(2, 1)), 3);
+  assert.equal(predictionPoints({ home: 3, away: 0 }, match(2, 1)), 1);
+  assert.equal(predictionPoints({ home: 1, away: 1 }, match(0, 0)), 1);
+  assert.equal(predictionPoints({ home: 0, away: 2 }, match(2, 1)), 0);
+});
+
+test('Модель Пуассона: відсотки дають 100, сильніший — фаворит, свій стадіон допомагає', () => {
+  const strong = { attack: 1.6, defence: 0.6 };
+  const weak = { attack: 0.7, defence: 1.4 };
+  const p = predict(strong, weak, null);
+  assert.equal(p.winA + p.draw + p.winB, 100);
+  assert.ok(p.winA > p.winB);
+  const even = { attack: 1, defence: 1 };
+  assert.ok(predict(even, even, 'A').winA > predict(even, even, null).winA);
+  assert.match(p.likelyScore, /^\d+:\d+$/);
+});
+
+test('Статистика команди: перемоги, нічиї, поразки, форма', () => {
+  const m = (home, away, h, a) => ({ homeTeam: { id: home }, awayTeam: { id: away }, score: { fullTime: { home: h, away: a } } });
+  const s = teamStats(1, [m(1, 2, 2, 0), m(3, 1, 1, 1), m(1, 4, 0, 3)]);
+  assert.deepEqual([s.wins, s.draws, s.losses, s.points], [1, 1, 1, 4]);
+  assert.deepEqual(s.form, ['W', 'D', 'L']);
+  assert.equal(s.scoredPerGame, 1);
+});
+
+test('Пошук гравця: українські імена → латиниця', () => {
+  assert.ok(searchTermsFor('Мбаппе').includes('Mbappe'));
+  assert.ok(searchTermsFor('Михайло Мудрик').includes('Mudryk'));
+  assert.ok(searchTermsFor('Шевченко').includes('shevchenko'));
+  assert.deepEqual(searchTermsFor('Saka'), ['Saka']);
+});
+
+test('Українці: тиждень, клуби, підсумок', () => {
+  assert.equal(weekKey('2026-12-07'), '2026-12-07'); // понеділок
+  assert.equal(weekKey('2026-12-13'), '2026-12-07'); // неділя того ж тижня
+  assert.equal(weekKey('2026-12-14'), '2026-12-14');
+  assert.ok(sameClub('Paris SG', 'Paris Saint Germain'));
+  assert.ok(sameClub('AS Roma', 'Roma'));
+  assert.ok(!sameClub('Real Madrid', 'Real Betis'));
+
+  const rows = weekSummary({
+    'Довбик': [{ fixture: 1, minutes: 90, goals: 1, assists: 0, rating: 7.5, team: 'Рома' }, { fixture: 2, minutes: 60, goals: 1, assists: 1, rating: 8.1, team: 'Рома' }],
+    'Ярмолюк': [{ fixture: 3, minutes: 90, goals: 0, assists: 0, rating: 6.8, team: 'Брентфорд' }],
+    'Лунін': [{ fixture: 4, minutes: 0, goals: 0, assists: 0, rating: null, team: 'Реал' }],
+  });
+  assert.deepEqual(rows.map((r) => r.ua), ['Довбик', 'Ярмолюк']); // хто не грав — не показуємо
+  assert.deepEqual([rows[0].apps, rows[0].minutes, rows[0].goals, rows[0].assists], [2, 150, 2, 1]);
+  assert.equal(rows[0].rating.toFixed(1), '7.8');
+});

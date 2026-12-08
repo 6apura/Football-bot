@@ -1,0 +1,160 @@
+// 👑 Для власника бота: сповіщення про помилки в Telegram і статистика /stats.
+//
+// Власник — OWNER_ID зі змінних середовища, інакше той, хто першим підключив канал.
+// Помилки: перехоплюємо console.error, групуємо однакові і надсилаємо пачкою
+// не частіше ніж раз на хвилину; та сама помилка — не частіше ніж раз на годину.
+
+import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats } from './db.js';
+import { budgetLeft } from './lineups.js';
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const startedAt = Date.now();
+
+// Звичайні речі, через які турбувати не варто
+const IGNORE = [
+  /bot was blocked|user is deactivated|chat not found|message is not modified|query is too old|message to edit not found/i,
+  /Не вдалося надіслати в/i,
+  /TheSportsDB/i, // має свій ліміт і чекає сам
+];
+
+const escape = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+export function ownerId() {
+  const owner = getOwner();
+  if (owner) return owner;
+  const first = getChannels().find((c) => c.addedBy)?.addedBy;
+  if (first) setOwnerIfMissing(first);
+  return first || null;
+}
+
+export const isOwner = (userId) => Boolean(userId) && userId === ownerId();
+
+// ---------- ⚠️ Помилки ----------
+
+export function startAlerts(bot) {
+  const original = console.error.bind(console);
+  const pending = new Map(); // ключ → { text, count }
+  const lastSent = new Map(); // ключ → коли надсилали
+
+  console.error = (...args) => {
+    original(...args);
+    try {
+      const text = args
+        .map((a) => (a instanceof Error ? a.stack || a.message : typeof a === 'string' ? a : JSON.stringify(a)))
+        .join(' ')
+        .slice(0, 400);
+      if (IGNORE.some((re) => re.test(text))) return;
+      const key = text.replace(/\d+/g, '#').slice(0, 80); // «не вдалося для 123» і «для 456» — одна помилка
+      const item = pending.get(key) || { text, count: 0 };
+      item.count++;
+      pending.set(key, item);
+    } catch {
+      // помилка в обробнику помилок не повинна нічого ламати
+    }
+  };
+
+  async function flush() {
+    const owner = ownerId();
+    if (!owner || !pending.size) return;
+    const now = Date.now();
+    const lines = [];
+    for (const [key, { text, count }] of pending) {
+      if (now - (lastSent.get(key) || 0) < HOUR) continue;
+      lastSent.set(key, now);
+      lines.push(`• ${escape(text.split('\n')[0].slice(0, 200))}${count > 1 ? ` <i>(×${count})</i>` : ''}`);
+    }
+    pending.clear();
+    if (!lines.length) return;
+    try {
+      await bot.api.sendMessage(owner, `⚠️ <b>Помилки бота</b>\n\n${lines.slice(0, 10).join('\n')}`, { parse_mode: 'HTML' });
+    } catch (error) {
+      original('Не вдалося надіслати сповіщення власнику:', error.description || error.message);
+    }
+  }
+
+  // Ліміт API-Football закінчується — попереджаємо раз на день
+  let warnedDay = '';
+  function checkBudget() {
+    const day = new Date().toISOString().slice(0, 10);
+    if (process.env.API_FOOTBALL_KEY && budgetLeft() < 10 && warnedDay !== day) {
+      warnedDay = day;
+      console.error(`Запитів до API-Football лишилось ${budgetLeft()} зі 100 — до кінця доби (UTC) склади й автори голів недоступні`);
+    }
+  }
+
+  setInterval(() => {
+    checkBudget();
+    flush();
+  }, MINUTE).unref();
+}
+
+// Повідомлення власнику про запуск (після кожного деплою)
+export async function notifyStarted(bot) {
+  const owner = ownerId();
+  if (!owner) return;
+  const commit = process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7);
+  const message = process.env.RAILWAY_GIT_COMMIT_MESSAGE?.split('\n')[0];
+  await bot.api
+    .sendMessage(owner, `✅ <b>Бот запущено</b>${commit ? ` · <code>${commit}</code>` : ''}${message ? `\n${escape(message)}` : ''}`, {
+      parse_mode: 'HTML',
+      disable_notification: true,
+    })
+    .catch(() => {});
+}
+
+// ---------- 📈 /stats ----------
+
+function uptime(ms) {
+  const h = Math.floor(ms / HOUR);
+  const d = Math.floor(h / 24);
+  return d ? `${d} д ${h % 24} год` : `${h} год ${Math.floor((ms % HOUR) / MINUTE)} хв`;
+}
+
+export async function statsText(bot) {
+  const { users, usage, favorites, points, predictions, news } = statsData();
+  const now = Date.now();
+  const entries = Object.entries(users);
+  const people = entries.filter(([id]) => Number(id) > 0);
+  const groups = entries.filter(([id]) => Number(id) < 0);
+  const active = (ms) => people.filter(([, u]) => now - u.last < ms).length;
+  const fresh = people.filter(([, u]) => now - u.first < 7 * DAY).length;
+
+  const favChats = Object.values(favorites).filter((l) => l.length).length;
+  const players = new Set(Object.values(points).flatMap((chat) => Object.keys(chat))).size;
+  const openPredictions = Object.values(predictions).reduce((s, p) => s + Object.keys(p).length, 0);
+
+  const channelLines = await Promise.all(
+    getChannels().map(async (c) => {
+      const count = await bot.api.getChatMemberCount(c.id).catch(() => null);
+      return `   «${escape(c.title)}» — ${count ?? '?'} підписн.`;
+    })
+  );
+
+  const top = Object.entries(usage)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([action, n]) => `   ${escape(action)} — ${n}`);
+
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Kyiv' });
+  const counted = (day, n) => (news[day] === today ? n || 0 : 0);
+  const mb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+  const commit = process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7);
+
+  return (
+    `📈 <b>Статистика бота</b>\n\n` +
+    `👥 <b>Люди:</b> ${people.length} (з них нових за тиждень: ${fresh})\n` +
+    `   активні за добу: ${active(DAY)} · за тиждень: ${active(7 * DAY)}\n` +
+    `💬 <b>Групи:</b> ${groups.length}\n` +
+    `📮 Чатів, що колись налаштовували бота: ${knownChats().length}\n` +
+    `⭐ Чатів з улюбленими командами: ${favChats}\n` +
+    `🎯 Прогнозистів: ${players} · відкритих прогнозів: ${openPredictions}\n\n` +
+    `📣 <b>Канали:</b>\n${channelLines.join('\n') || '   немає'}\n` +
+    `   сьогодні: 🔥 ${counted('hotDay', news.hotCount)}/5 · ⚽ ${counted('goalDay', news.goalCount)}/15 · 🏁 ${counted('bigDay', news.bigCount)}/6\n\n` +
+    (top.length ? `🔝 <b>Найпопулярніше:</b>\n${top.join('\n')}\n\n` : '') +
+    `🔌 API-Football: лишилось ${budgetLeft()}/100 на сьогодні\n` +
+    `⏱ Працює: ${uptime(now - startedAt)} · 💾 ${mb} МБ` +
+    (commit ? ` · <code>${commit}</code>` : '')
+  );
+}

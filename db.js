@@ -9,6 +9,9 @@
 //   settings:    { "<chatId>": { tz, remind, lineups, goals, final } } — налаштування чату
 //   channels:    { "<channelId>": { title, addedBy, addedAt } } — канали з автопостами
 //   news:        { morningDay, newsSlot, results, tables, seenNews, ... } — що вже опублікували в каналах
+//   users:       { "<chatId>": { first, last, n } } — коли чат уперше/востаннє писав боту (без імен)
+//   usage:       { "<дія>": кількість } — які команди й кнопки популярні
+//   owner:       id власника бота (для /stats і сповіщень про помилки)
 
 import fs from 'fs';
 import path from 'path';
@@ -17,7 +20,7 @@ import path from 'path';
 export const DATA_DIR = process.env.DATA_DIR || path.join(import.meta.dirname, 'data');
 const FILE = path.join(DATA_DIR, 'db.json');
 
-const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {} };
+const EMPTY = { favorites: {}, predictions: {}, points: {}, notified: {}, settings: {}, channels: {}, news: {}, users: {}, usage: {}, owner: null };
 
 function load() {
   try {
@@ -189,4 +192,39 @@ export function removeChannel(id) {
 // Стан автопостів (один на всі канали — пости однакові). Змінюємо на місці, потім save()
 export function newsState() {
   return db.news;
+}
+
+// ---------- 📈 Статистика і власник ----------
+
+// Часті дрібні зміни зберігаємо не одразу, а раз на 30 с
+let saveTimer = null;
+function saveSoon() {
+  saveTimer ??= setTimeout(() => {
+    saveTimer = null;
+    save();
+  }, 30 * 1000);
+  saveTimer.unref?.();
+}
+
+export function trackChat(chatId, action) {
+  const now = Date.now();
+  const u = (db.users[chatId] ??= { first: now, last: now, n: 0 });
+  u.last = now;
+  u.n++;
+  if (action) db.usage[action] = (db.usage[action] || 0) + 1;
+  saveSoon();
+}
+
+export function statsData() {
+  return { users: db.users, usage: db.usage, favorites: db.favorites, points: db.points, predictions: db.predictions, news: db.news };
+}
+
+export function getOwner() {
+  return Number(process.env.OWNER_ID) || db.owner || null;
+}
+
+export function setOwnerIfMissing(userId) {
+  if (db.owner || !userId) return;
+  db.owner = userId;
+  save();
 }

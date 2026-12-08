@@ -93,6 +93,16 @@ async function fixturesOnDate(isoDate) {
   return data.response.filter((f) => OUR_LEAGUES.has(f.league.id));
 }
 
+export const getFixturesOnDate = fixturesOnDate;
+
+// Статистика кожного гравця в матчі: хвилини, голи, асисти, оцінка (лише за вчора/сьогодні).
+// Зіграний матч не зміниться — кеш на добу
+export async function getFixturePlayers(fixtureId) {
+  checkKey();
+  const data = await request(`/fixtures/players?fixture=${fixtureId}`, 24 * 60 * 60 * 1000);
+  return data.response; // [{ team, players: [{ player, statistics: [...] }] }]
+}
+
 // ---------- 🔴 Live у реальному часі ----------
 // football-data на безкоштовному тарифі віддає рахунок із запізненням, а тут — реальний
 // рахунок і хвилина. Один запит повертає ВСІ live-матчі; кеш 1 хвилина.

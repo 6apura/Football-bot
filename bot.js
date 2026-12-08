@@ -71,7 +71,10 @@ import {
   addChannel,
   removeChannel,
   MAX_CHANNELS,
+  trackChat,
+  setOwnerIfMissing,
 } from './db.js';
+import { startAlerts, notifyStarted, statsText, isOwner } from './owner.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
 import { startNotifier } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
@@ -93,6 +96,28 @@ const bot = new Bot(process.env.BOT_TOKEN);
 bot.use(sequentialize((ctx) => (ctx.chat?.id ?? ctx.from?.id)?.toString()));
 
 bot.use((ctx, next) => withChat(ctx.chat?.id ?? ctx.from?.id, next));
+
+// 📈 Статистика: хто й чим користується (лише id і лічильники, без імен і текстів)
+bot.use((ctx, next) => {
+  try {
+    const chatId = ctx.chat?.id ?? ctx.from?.id;
+    if (chatId && ctx.chat?.type !== 'channel') trackChat(chatId, actionOf(ctx));
+  } catch {
+    // статистика не повинна заважати боту
+  }
+  return next();
+});
+
+function actionOf(ctx) {
+  const text = ctx.message?.text;
+  if (text?.startsWith('/')) return text.split(/[\s@]/)[0];
+  if (text) return Object.values(BUTTONS).find((b) => b === text) || 'пошук текстом';
+  if (ctx.callbackQuery?.data) return 'кнопка ' + ctx.callbackQuery.data.split(':')[0];
+  if (ctx.inlineQuery) return 'inline';
+  return null;
+}
+
+startAlerts(bot); // ⚠️ помилки — власнику в Telegram
 
 function escapeHtml(text) {
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -483,10 +508,12 @@ let newsApi = null; // див. startNews() внизу
 const CHANNEL_HELP =
   '📣 <b>Що й коли бот публікуватиме</b> (час київський):\n\n' +
   '☀️ <b>09:00</b> — матчі дня + учорашні результати\n' +
+  '⚽ <b>Під час топ-матчу</b> — кожен гол з автором (до 15 на день)\n' +
   '🏁 <b>Після свистка</b> — картка топ-матчу (великі клуби, українські клуби) і 🇺🇦 голи українців\n' +
   '🔥 <b>Одразу</b> — гарячі новини про українців і зірок: трансфери, травми, контракти (до 5 на день)\n' +
   '📊 <b>Коли тур зіграно</b> — таблиця ліги (АПЛ, Ла Ліга, Бундесліга, Серія A, Ліга 1, ЛЧ, УПЛ)\n' +
-  '📰 <b>11, 14, 17, 20, 22 год</b> — 5 свіжих новин football.ua, про українців — першими\n\n' +
+  '🇺🇦 <b>Понеділок, 10:00</b> — «Українці в Європі»: ігри, хвилини, голи, асисти й оцінки за тиждень\n' +
+  '📰 <b>11, 14, 17, 20, 22 год</b> — 5 свіжих новин football.ua і sport.ua, про українців — першими\n\n' +
   '🌙 З 01:00 до 09:00 бот мовчить. Топ-матчів — не більше 6 на день.\n' +
   'Щоб опублікувати перші пости одразу — /channeltest';
 
@@ -510,8 +537,20 @@ bot.on('my_chat_member', async (ctx) => {
     return;
   }
   addChannel(chat.id, { title: chat.title, username: chat.username || null, addedBy: ctx.from.id, addedAt: Date.now() });
+  setOwnerIfMissing(ctx.from.id); // хто підключив перший канал — власник (якщо OWNER_ID не задано)
   console.log(`📣 Канал «${chat.title}» підключено`);
   if (!known) await tell(`✅ Канал «${escapeHtml(chat.title)}» підключено!\n\n${CHANNEL_HELP}`);
+});
+
+// 📈 Лише для власника
+bot.command('stats', async (ctx) => {
+  if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');
+  try {
+    await ctx.reply(await statsText(bot), { parse_mode: 'HTML' });
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${escapeHtml(error.message)}`);
+  }
 });
 
 bot.command('channel', async (ctx) => {
@@ -1365,6 +1404,7 @@ async function startPolling() {
 }
 
 startPolling();
+notifyStarted(bot);
 
 // Заздалегідь завантажуємо список команд, щоб перший пошук відповів швидко
 getAllTeams()
