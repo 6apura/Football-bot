@@ -318,7 +318,7 @@ export function startNews(bot) {
       }
 
       // 📊 Таблиці після туру (перевіряємо кожен тур не частіше ніж раз на 30 хв)
-      if (channels.length && awake(hour)) {
+      if (awake(hour)) {
         const rounds = new Map();
         for (const m of matches) {
           const code = m.competition.code;
@@ -334,6 +334,10 @@ export function startNews(bot) {
           if (!round.length || round.some((m) => !DONE.has(m.status))) continue;
           state.tables[key] = 'done';
           save();
+          // Публікуємо, лише якщо тур щойно завершився (14 год — щоб пережити нічну паузу).
+          // Старі тури і тури, зіграні до появи каналу, просто позначаємо
+          const lastKickoff = Math.max(...round.filter((m) => m.status === 'FINISHED').map((m) => Date.parse(m.utcDate)));
+          if (!channels.length || now - lastKickoff > 14 * HOUR) continue;
           await postTable(code, matchday);
         }
       }
