@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { Bot, InlineKeyboard, InputFile, Keyboard } from 'grammy';
+import { Bot, InlineKeyboard, InputFile, InputMediaBuilder, Keyboard } from 'grammy';
 import { run, sequentialize } from '@grammyjs/runner';
 import {
   LEAGUES,
@@ -50,6 +50,9 @@ import {
   renderLineupCard,
   renderFavoritesCard,
   renderLeaderboardCard,
+  renderLeagueCard,
+  renderSettingsCard,
+  renderPredictIntroCard,
 } from './cards.js';
 import {
   getFavorites,
@@ -280,8 +283,16 @@ bot.callbackQuery('menu', async (ctx) => {
 bot.callbackQuery(/^league:(\w+)$/, async (ctx) => {
   const code = ctx.match[1];
   await ctx.answerCallbackQuery();
-  await ctx.reply(`<b>${LEAGUES[code]}</b>\n━━━━━━━━━━━━━━━━\n\n👇 Що показати?`, {
-    parse_mode: 'HTML',
+  // Лідери таблиці — якщо таблиця встигне завантажитись за 4 секунди
+  // (УПЛ і єврокубки після перезапуску бота вантажаться довше — тоді без лідерів)
+  const leaders = await Promise.race([
+    getStandings(code).then((table) => table.slice(0, 3)),
+    new Promise((resolve) => setTimeout(() => resolve([]), 4000)),
+  ]).catch(() => []);
+  await replyVisual(ctx, {
+    render: () => renderLeagueCard({ code, leaders }),
+    caption: `<b>${LEAGUES[code]}</b> · 👇 що показати?`,
+    text: () => `<b>${LEAGUES[code]}</b>\n━━━━━━━━━━━━━━━━\n\n👇 Що показати?`,
     reply_markup: actionsKeyboard(code),
   });
 });
@@ -509,14 +520,24 @@ bot.command('favorites', sendFavorites);
 
 // ---------- 🎯 Гра "Вгадай рахунок" ----------
 
+// Ліги сіткою 3×3, як у головному меню
 function predictLeaguesKeyboard() {
   const keyboard = new InlineKeyboard();
-  for (const [code, name] of Object.entries(LEAGUES)) keyboard.text(name, `pl:${code}`).row();
-  return keyboard.text('🏆 Таблиця прогнозистів', 'top');
+  MENU_LEAGUES.forEach((league, i) => {
+    if (i > 0 && i % 3 === 0) keyboard.row();
+    keyboard.text(MENU_BUTTONS[league.code], `pl:${league.code}`);
+    if (league.cup) keyboard.primary();
+  });
+  return keyboard.row().text('🏆 Таблиця прогнозистів', 'top').success();
 }
 
 async function sendPredictIntro(ctx) {
-  await ctx.reply(formatPredictIntro(), { parse_mode: 'HTML', reply_markup: predictLeaguesKeyboard() });
+  await replyVisual(ctx, {
+    render: renderPredictIntroCard,
+    caption: '🎯 <b>Вгадай рахунок</b> · 👇 обери лігу',
+    text: formatPredictIntro,
+    reply_markup: predictLeaguesKeyboard(),
+  });
 }
 
 bot.command('predict', sendPredictIntro);
@@ -740,8 +761,11 @@ function settingsKeyboard(s) {
     .text(`⏰ ${remindLabel(s.remind)}`, 'set:remind')
     .row()
     .text(`${onOff(s.lineups)} Склади`, 'set:t:lineups')
+    .style(s.lineups ? 'success' : 'danger')
     .text(`${onOff(s.goals)} Голи`, 'set:t:goals')
-    .text(`${onOff(s.final)} Фінал`, 'set:t:final');
+    .style(s.goals ? 'success' : 'danger')
+    .text(`${onOff(s.final)} Фінал`, 'set:t:final')
+    .style(s.final ? 'success' : 'danger');
 }
 
 function timezoneKeyboard(current) {
@@ -753,9 +777,38 @@ function timezoneKeyboard(current) {
   return keyboard.row().text('⬅️ Назад', 'set:back');
 }
 
+// Картка налаштувань: дані для картинки
+function settingsCard(s) {
+  return renderSettingsCard({
+    city: cityOf(s.tz),
+    now: new Date().toLocaleTimeString('uk-UA', { timeZone: s.tz, hour: '2-digit', minute: '2-digit' }),
+    remind: remindLabel(s.remind),
+    lineups: s.lineups,
+    goals: s.goals,
+    final: s.final,
+  });
+}
+const SETTINGS_CAPTION = '⚙️ <b>Налаштування</b> · 👇 натискай кнопки, щоб змінити';
+
 async function sendSettings(ctx) {
   const s = getSettings(ctx.chat.id);
-  await ctx.reply(settingsText(s), { parse_mode: 'HTML', reply_markup: settingsKeyboard(s) });
+  await replyVisual(ctx, {
+    render: () => settingsCard(s),
+    caption: SETTINGS_CAPTION,
+    text: () => settingsText(s),
+    reply_markup: settingsKeyboard(s),
+  });
+}
+
+// Оновлює повідомлення з налаштуваннями на місці: картинку — новою картинкою,
+// старе текстове повідомлення — текстом
+async function refreshSettings(ctx, s) {
+  if (!ctx.callbackQuery.message?.photo) {
+    return ctx.editMessageText(settingsText(s), { parse_mode: 'HTML', reply_markup: settingsKeyboard(s) });
+  }
+  const png = await settingsCard(s);
+  const media = InputMediaBuilder.photo(new InputFile(png, 'settings.png'), { caption: SETTINGS_CAPTION, parse_mode: 'HTML' });
+  return ctx.editMessageMedia(media, { reply_markup: settingsKeyboard(s) });
 }
 
 bot.command('settings', sendSettings);
@@ -767,10 +820,13 @@ bot.callbackQuery(/^set:(.+)$/, async (ctx) => {
 
   if (action === 'tzmenu') {
     await ctx.answerCallbackQuery();
-    await ctx.editMessageText('🕐 <b>Обери часовий пояс</b>\n\nУ ньому бот показуватиме час матчів.', {
-      parse_mode: 'HTML',
-      reply_markup: timezoneKeyboard(s.tz),
-    });
+    const prompt = '🕐 <b>Обери часовий пояс</b> — у ньому бот показуватиме час матчів';
+    // На картинці міняємо лише підпис і кнопки, у текстовому повідомленні — текст
+    if (ctx.callbackQuery.message?.photo) {
+      await ctx.editMessageCaption({ caption: prompt, parse_mode: 'HTML', reply_markup: timezoneKeyboard(s.tz) });
+    } else {
+      await ctx.editMessageText(prompt, { parse_mode: 'HTML', reply_markup: timezoneKeyboard(s.tz) });
+    }
     return;
   }
   if (action === 'tz') s = updateSettings(chatId, { tz: TIMEZONES[Number(value)][0] });
@@ -783,9 +839,10 @@ bot.callbackQuery(/^set:(.+)$/, async (ctx) => {
 
   await ctx.answerCallbackQuery({ text: action === 'back' ? undefined : '✅ Збережено' });
   // Нові налаштування — новий часовий пояс для тексту
-  await withChat(chatId, () =>
-    ctx.editMessageText(settingsText(s), { parse_mode: 'HTML', reply_markup: settingsKeyboard(s) })
-  ).catch(() => {}); // "message is not modified" — нічого не змінилось, це нормально
+  await withChat(chatId, () => refreshSettings(ctx, s)).catch((error) => {
+    // "message is not modified" — нічого не змінилось, це нормально
+    if (!/not modified/.test(error.message)) console.error('Не вдалося оновити налаштування:', error.message);
+  });
 });
 
 // ---------- Постійні кнопки внизу екрана ----------

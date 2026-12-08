@@ -1109,3 +1109,99 @@ export async function renderLeaderboardCard(rows) {
   });
   return toPng(svgDoc(head + 20 + list.length * ROW + 70, body));
 }
+
+// ---------- 🏆 Екран ліги: логотип, назва і лідери таблиці ----------
+
+export async function renderLeagueCard({ code, leaders = [] }) {
+  const league = MENU_LEAGUES.find((l) => l.code === code);
+  const [logo, ...crests] = await Promise.all([loadCrest(league?.logo), ...leaders.map((r) => loadCrest(r.team.crest))]);
+  const accent = league?.cup ? C.teal : C.gold;
+
+  let body = `<circle cx="170" cy="170" r="110" fill="${league?.dark ? '#0b1f3a' : '#fff'}"/>`;
+  body += logo
+    ? `<image href="${logo}" x="95" y="95" width="150" height="150" preserveAspectRatio="xMidYMid meet"/>`
+    : text(170, 184, code, { size: 44, weight: 800, color: C.bgTop });
+  body += text(320, 150, league?.title || code, { size: 52, weight: 800, anchor: 'start', maxWidth: 840 });
+  body += text(322, 196, (league?.sub || '').toUpperCase(), { size: 22, weight: 700, color: accent, anchor: 'start', spacing: 4 });
+  body += text(322, 240, 'таблиця · бомбардири · розклад · результати', { size: 22, weight: 500, color: C.muted, anchor: 'start' });
+
+  let y = 330;
+  if (leaders.length) {
+    body += sectionTitle(y, 'ЛІДЕРИ');
+    y += 36;
+    leaders.forEach((r, i) => {
+      const mid = y + 32;
+      body += `<rect x="40" y="${y}" width="${W - 80}" height="64" rx="14" fill="#fff" opacity="0.05"/>`;
+      body += `<circle cx="88" cy="${mid}" r="20" fill="${PODIUM[i]}"/>` + text(88, mid + 8, r.position, { size: 22, weight: 800, color: '#1a1a1a' });
+      body += crests[i] ? `<image href="${crests[i]}" x="128" y="${mid - 20}" width="40" height="40" preserveAspectRatio="xMidYMid meet"/>` : '';
+      body += text(188, mid + 9, teamName(r.team), { size: 26, weight: 700, anchor: 'start', maxWidth: 700 });
+      body += text(W - 210, mid + 8, `${r.playedGames} м.`, { size: 20, weight: 600, color: C.muted });
+      body += text(W - 90, mid + 10, `${r.points}`, { size: 30, weight: 800, color: C.gold });
+      y += 74;
+    });
+    y += 10;
+  }
+  return toPng(svgDoc(y + 50, body));
+}
+
+// ---------- ⚙️ Налаштування ----------
+
+function toggleTile(x, y, w, label, on) {
+  const pillW = 120;
+  return (
+    `<rect x="${x}" y="${y}" width="${w}" height="120" rx="22" fill="#fff" opacity="0.06"/>` +
+    text(x + w / 2, y + 48, label, { size: 26, weight: 700 }) +
+    `<rect x="${x + (w - pillW) / 2}" y="${y + 68}" width="${pillW}" height="36" rx="18" fill="${on ? C.green : '#475569'}"/>` +
+    text(x + w / 2, y + 93, on ? 'УВІМК.' : 'ВИМК.', { size: 18, weight: 800, spacing: 1 })
+  );
+}
+
+export async function renderSettingsCard({ city, now, remind, lineups, goals, final }) {
+  let body =
+    text(48, 82, 'НАЛАШТУВАННЯ', { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
+    text(W - 48, 82, `зараз ${now}`, { size: 22, weight: 500, color: C.muted, anchor: 'end' });
+
+  const half = (W - 96 - 24) / 2;
+  const bigTile = (x, label, value) =>
+    `<rect x="${x}" y="130" width="${half}" height="150" rx="22" fill="#fff" opacity="0.06"/>` +
+    `<rect x="${x}" y="130" width="${half}" height="150" rx="22" fill="none" stroke="${C.gold}" stroke-opacity="0.35" stroke-width="2"/>` +
+    text(x + half / 2, 182, label, { size: 20, weight: 700, color: C.muted, spacing: 2 }) +
+    text(x + half / 2, 242, value, { size: 40, weight: 800, color: C.gold, maxWidth: half - 30 });
+  body += bigTile(48, 'ЧАСОВИЙ ПОЯС', city);
+  body += bigTile(48 + half + 24, 'НАГАДУВАННЯ', remind);
+
+  body += sectionTitle(340, 'СПОВІЩЕННЯ ПРО МОЇ КОМАНДИ');
+  const third = (W - 96 - 48) / 3;
+  body += toggleTile(48, 380, third, 'Склади на матч', lineups);
+  body += toggleTile(48 + third + 24, 380, third, 'Голи', goals);
+  body += toggleTile(48 + 2 * (third + 24), 380, third, 'Фінальний рахунок', final);
+
+  body += text(W / 2, 560, 'Натискай кнопки нижче, щоб змінити. У групі налаштування спільні.', { size: 20, weight: 500, color: C.muted });
+  return toPng(svgDoc(640, body));
+}
+
+// ---------- 🎯 Вгадай рахунок ----------
+
+let predictPng = null;
+
+export async function renderPredictIntroCard() {
+  if (predictPng) return predictPng;
+  let body =
+    text(W / 2, 96, 'ВГАДАЙ РАХУНОК', { size: 52, weight: 800, color: C.gold, spacing: 4 }) +
+    text(W / 2, 140, 'обери лігу, потім матч — і напиши свій прогноз', { size: 24, weight: 500, color: C.muted });
+
+  const half = (W - 96 - 24) / 2;
+  const rule = (x, points, unit, label, color) =>
+    `<rect x="${x}" y="190" width="${half}" height="210" rx="22" fill="#fff" opacity="0.06"/>` +
+    `<rect x="${x}" y="190" width="${half}" height="210" rx="22" fill="none" stroke="${color}" stroke-opacity="0.5" stroke-width="2"/>` +
+    text(x + half / 2, 300, points, { size: 92, weight: 800, color }) +
+    text(x + half / 2, 340, unit, { size: 24, weight: 800, color, spacing: 3 }) +
+    text(x + half / 2, 378, label, { size: 22, weight: 600, color: C.white });
+  body += rule(48, '3', 'ОЧКИ', 'точний рахунок', C.gold);
+  body += rule(48 + half + 24, '1', 'ОЧКО', 'переможець або нічия', C.teal);
+
+  body += `<rect x="48" y="430" width="${W - 96}" height="76" rx="22" fill="${C.gold}" opacity="0.12"/>`;
+  body += text(W / 2, 478, 'Прогноз приймається до початку матчу · можна змінювати', { size: 23, weight: 700, color: C.gold });
+  predictPng = await toPng(svgDoc(590, body));
+  return predictPng;
+}
