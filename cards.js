@@ -257,14 +257,14 @@ function statRows(statistics, top) {
  * headline   — напис у бейджі замість статусу, наприклад "ГОЛ!"
  * note       — рядок під рахунком (наприклад, автор гола)
  */
-export async function renderMatchCard({ match, events, fixture, statistics, headline, note }) {
+export async function renderMatchCard({ match, events, fixture, statistics, headline, headlineColor, note }) {
   const home = match.score.fullTime.home;
   const away = match.score.fullTime.away;
   const started = home !== null && home !== undefined;
   const isLive = match.status === 'IN_PLAY' || match.status === 'PAUSED';
 
   let status;
-  if (headline) status = badge(W - 48, 72, headline, C.gold);
+  if (headline) status = badge(W - 48, 72, headline, headlineColor || C.gold);
   else if (isLive) status = badge(W - 48, 72, '● LIVE', C.red);
   else if (match.status === 'FINISHED') status = badge(W - 48, 72, 'ЗАВЕРШЕНО', 'rgba(255,255,255,0.15)');
   else status = badge(W - 48, 72, formatDate(match.utcDate), 'rgba(255,255,255,0.15)');
@@ -1156,19 +1156,21 @@ function toggleTile(x, y, w, label, on) {
   );
 }
 
-export async function renderSettingsCard({ city, now, remind, lineups, goals, final }) {
+export async function renderSettingsCard({ city, now, remind, digest, lineups, goals, final }) {
   let body =
     text(48, 82, 'НАЛАШТУВАННЯ', { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
     text(W - 48, 82, `зараз ${now}`, { size: 22, weight: 500, color: C.muted, anchor: 'end' });
 
-  const half = (W - 96 - 24) / 2;
+  // Три великі плитки: часовий пояс, нагадування, ранковий дайджест
+  const half = (W - 96 - 48) / 3;
   const bigTile = (x, label, value) =>
     `<rect x="${x}" y="130" width="${half}" height="150" rx="22" fill="#fff" opacity="0.06"/>` +
     `<rect x="${x}" y="130" width="${half}" height="150" rx="22" fill="none" stroke="${C.gold}" stroke-opacity="0.35" stroke-width="2"/>` +
     text(x + half / 2, 182, label, { size: 20, weight: 700, color: C.muted, spacing: 2 }) +
-    text(x + half / 2, 242, value, { size: 40, weight: 800, color: C.gold, maxWidth: half - 30 });
+    text(x + half / 2, 242, value, { size: 36, weight: 800, color: C.gold, maxWidth: half - 30 });
   body += bigTile(48, 'ЧАСОВИЙ ПОЯС', city);
   body += bigTile(48 + half + 24, 'НАГАДУВАННЯ', remind);
+  body += bigTile(48 + 2 * (half + 24), 'ДАЙДЖЕСТ', digest);
 
   body += sectionTitle(340, 'СПОВІЩЕННЯ ПРО МОЇ КОМАНДИ');
   const third = (W - 96 - 48) / 3;
@@ -1213,6 +1215,7 @@ const PROMPT_CARDS = {
   squad: { icon: 'squad', title: 'СКЛАД КОМАНДИ', sub: 'усі гравці за позиціями, вік і номери', example: 'Барселона' },
   lineup: { icon: 'pitch', title: 'СКЛАД НА МАТЧ', sub: 'розстановка на полі · запасні · тренери', example: 'Ювентус', note: 'склади оголошують приблизно за годину до початку' },
   details: { icon: 'ball', title: 'ДЕТАЛІ МАТЧУ', sub: 'голи · картки · статистика', example: 'Реал Мадрид' },
+  player: { icon: 'player', title: 'ГРАВЕЦЬ', sub: 'фото · клуб · позиція · вік · голи в сезоні', example: 'Мбаппе', hint: 'Напиши прізвище гравця' },
   compare: { icon: 'vs', title: 'ПОРІВНЯННЯ', sub: 'форма · місце в таблиці · очні матчі · шанси', example: 'Арсенал - Челсі', hint: 'Напиши дві команди через дефіс' },
 };
 
@@ -1221,6 +1224,9 @@ function promptIcon(kind, cx, cy) {
   const g = C.gold;
   if (kind === 'shield') {
     return `<path d="M${cx} ${cy - 32} L${cx + 28} ${cy - 20} L${cx + 24} ${cy + 10} Q${cx + 16} ${cy + 28} ${cx} ${cy + 36} Q${cx - 16} ${cy + 28} ${cx - 24} ${cy + 10} L${cx - 28} ${cy - 20} Z" fill="${g}"/>`;
+  }
+  if (kind === 'player') {
+    return `<circle cx="${cx}" cy="${cy - 14}" r="15" fill="${g}"/><path d="M${cx - 28} ${cy + 34} Q${cx - 28} ${cy + 6} ${cx} ${cy + 6} Q${cx + 28} ${cy + 6} ${cx + 28} ${cy + 34} Z" fill="${g}"/>`;
   }
   if (kind === 'pitch') {
     const line = `fill="none" stroke="${g}" stroke-width="4"`;
@@ -1289,4 +1295,219 @@ export async function renderInfoCard({ team, title, message, match, matchLabel }
     y += 74;
   }
   return toPng(svgDoc(y + 60, body));
+}
+
+// ---------- ☀️ Дайджест «Сьогодні грають» ----------
+
+export async function renderDigestCard({ dateLabel, favorites, groups, more }) {
+  const flat = [...favorites, ...groups.flatMap(([, list]) => list)];
+  const crests = await crestPairs(flat);
+  let body =
+    text(48, 82, 'СЬОГОДНІ', { size: 40, weight: 800, color: C.gold, anchor: 'start', spacing: 3 }) +
+    text(W - 48, 82, `${dateLabel} · ${cityOfTz()}`, { size: 22, weight: 500, color: C.muted, anchor: 'end', maxWidth: 700 });
+  let y = 150;
+  let i = 0;
+  const rows = (list) => {
+    for (const m of list) {
+      const live = m.status === 'IN_PLAY' || m.status === 'PAUSED';
+      const finished = m.status === 'FINISHED';
+      const score = `${m.score.fullTime.home ?? 0} : ${m.score.fullTime.away ?? 0}`;
+      body += matchRow(y, m, crests[i++], {
+        left: live ? 'LIVE' : finished ? 'фінал' : '',
+        leftColor: live ? C.red : C.muted,
+        center: live ? C.red : finished ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.1)',
+        centerColor: live || finished ? C.white : C.gold,
+        centerText: live || finished ? score : timeOf(m.utcDate),
+      });
+      y += 74;
+    }
+    y += 24;
+  };
+  if (favorites.length) {
+    body += sectionTitle(y, '⭐ ТВОЇ КОМАНДИ'.replace(/^[^\p{L}]+/u, ''));
+    y += 36;
+    rows(favorites);
+  }
+  for (const [name, list] of groups) {
+    body += sectionTitle(y, name.toUpperCase());
+    y += 36;
+    rows(list);
+  }
+  if (more > 0) {
+    body += text(W / 2, y + 6, `ще матчів сьогодні: ${more} — дивись розклад ліг`, { size: 22, weight: 600, color: C.muted });
+    y += 36;
+  }
+  return toPng(svgDoc(y + 50, body));
+}
+
+// ---------- 👤 Картка гравця ----------
+
+export async function renderPlayerCard({ player, team, stats, position, country }) {
+  const [photo, teamCrest] = await Promise.all([
+    loadCrest(player.strCutout || player.strRender || player.strThumb),
+    loadCrest(team?.crest),
+  ]);
+  const H = 640;
+  let body = '';
+  // Фото гравця ліворуч на світлому «прожекторі»
+  body += `<defs><radialGradient id="spot" cx="0.5" cy="0.45" r="0.6"><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>`;
+  body += `<rect x="30" y="30" width="440" height="${H - 60}" rx="24" fill="url(#spot)"/>`;
+  if (photo) body += `<image href="${photo}" x="40" y="40" width="420" height="${H - 90}" preserveAspectRatio="xMidYMax meet"/>`;
+  else body += text(250, H / 2, (player.strPlayer || '?').slice(0, 1), { size: 180, weight: 800, color: C.gold });
+  if (player.strNumber) body += text(80, 120, player.strNumber, { size: 80, weight: 800, color: C.gold, anchor: 'start' });
+
+  const X = 510;
+  body += text(X, 110, player.strPlayer, { size: 46, weight: 800, anchor: 'start', maxWidth: W - X - 48 });
+  let y = 160;
+  if (team || player.strTeam) {
+    if (teamCrest) body += `<image href="${teamCrest}" x="${X}" y="${y - 30}" width="40" height="40" preserveAspectRatio="xMidYMid meet"/>`;
+    body += text(X + (teamCrest ? 54 : 0), y, team?.name || player.strTeam, { size: 28, weight: 700, color: C.gold, anchor: 'start', maxWidth: 600 });
+    y += 54;
+  }
+
+  // Плитки з фактами
+  const age = player.dateBorn ? ageOf({ dateOfBirth: player.dateBorn }) : null;
+  const facts = [
+    ['ПОЗИЦІЯ', position],
+    ['КРАЇНА', country],
+    ['ВІК', age ? `${age} р.` : null],
+    ['ЗРІСТ', parseFloat(player.strHeight) > 1 ? `${parseFloat(player.strHeight).toFixed(2)} м` : null],
+  ].filter(([, v]) => v);
+  const TW = (W - X - 48 - 16) / 2;
+  facts.forEach(([label, value], i) => {
+    const tx = X + (i % 2) * (TW + 16);
+    const ty = y + Math.floor(i / 2) * 96;
+    body += `<rect x="${tx}" y="${ty}" width="${TW}" height="84" rx="16" fill="#fff" opacity="0.06"/>`;
+    body += text(tx + 20, ty + 32, label, { size: 16, weight: 800, color: C.muted, anchor: 'start', spacing: 2 });
+    body += text(tx + 20, ty + 66, value, { size: 24, weight: 700, anchor: 'start', maxWidth: TW - 36 });
+  });
+  y += Math.ceil(facts.length / 2) * 96 + 20;
+
+  // Голи в сезоні
+  if (stats.length) {
+    body += text(X, y + 10, 'У ЦЬОМУ СЕЗОНІ', { size: 18, weight: 800, color: C.gold, anchor: 'start', spacing: 3 });
+    y += 30;
+    for (const s of stats.slice(0, 3)) {
+      body += `<rect x="${X}" y="${y}" width="${W - X - 48}" height="56" rx="14" fill="#fff" opacity="0.05"/>`;
+      body += text(X + 20, y + 36, s.league, { size: 22, weight: 700, anchor: 'start', maxWidth: 300 });
+      body += text(W - 230, y + 37, `${s.goals} гол.`, { size: 24, weight: 800, color: C.gold });
+      body += text(W - 110, y + 36, `${s.assists} пас.`, { size: 22, weight: 700, color: C.muted });
+      y += 64;
+    }
+  } else {
+    body += text(X, y + 30, 'Голів у топ-лігах цього сезону поки немає в статистиці', { size: 18, weight: 500, color: C.muted, anchor: 'start', maxWidth: W - X - 48 });
+    y += 40;
+  }
+  return toPng(svgDoc(Math.max(H, y + 70), body));
+}
+
+// ---------- 🏆 Плей-оф Ліги чемпіонів ----------
+
+const STAGE_NAMES = {
+  FINAL: 'ФІНАЛ',
+  SEMI_FINALS: 'ПІВФІНАЛ',
+  QUARTER_FINALS: 'ЧВЕРТЬФІНАЛ',
+  LAST_16: '1/8 ФІНАЛУ',
+  PLAYOFFS: 'РАУНД ПЛЕЙ-ОФ',
+};
+
+// Матчі → пари (двоматчеве протистояння), з сумою голів і переможцем
+function buildTies(matches) {
+  const ties = new Map();
+  for (const m of matches) {
+    const key = `${m.stage}:${[m.homeTeam.id, m.awayTeam.id].sort().join('-')}`;
+    if (!ties.has(key)) ties.set(key, { stage: m.stage, legs: [] });
+    ties.get(key).legs.push(m);
+  }
+  return [...ties.values()].map((tie) => {
+    tie.legs.sort((a, b) => Date.parse(a.utcDate) - Date.parse(b.utcDate));
+    const first = tie.legs[0];
+    const [a, b] = [first.homeTeam, first.awayTeam];
+    let ga = 0;
+    let gb = 0;
+    let played = 0;
+    for (const leg of tie.legs) {
+      const { home, away } = leg.score.fullTime;
+      if (home === null || home === undefined) continue;
+      played++;
+      if (leg.homeTeam.id === a.id) [ga, gb] = [ga + home, gb + away];
+      else [ga, gb] = [ga + away, gb + home];
+    }
+    const last = tie.legs.at(-1);
+    let winner = null;
+    if (last.status === 'FINISHED' && tie.legs.every((l) => l.status === 'FINISHED')) {
+      if (ga !== gb) winner = ga > gb ? a.id : b.id;
+      else if (last.score.winner) winner = last.score.winner === 'HOME_TEAM' ? last.homeTeam.id : last.awayTeam.id;
+    }
+    return { ...tie, a, b, ga, gb, played, winner, next: tie.legs.find((l) => l.status !== 'FINISHED') };
+  });
+}
+
+function tieRow(y, tie, crestA, crestB) {
+  const mid = y + 32;
+  const colorOf = (team) => (!tie.winner ? C.white : tie.winner === team.id ? C.gold : C.muted);
+  let row = `<rect x="40" y="${y}" width="${W - 80}" height="64" rx="14" fill="#fff" opacity="0.045"/>`;
+  const legs = tie.legs
+    .filter((l) => l.score.fullTime.home !== null && l.score.fullTime.home !== undefined)
+    .map((l) => (l.homeTeam.id === tie.a.id ? `${l.score.fullTime.home}:${l.score.fullTime.away}` : `${l.score.fullTime.away}:${l.score.fullTime.home}`));
+  const left = legs.length > 1 ? legs.join(' · ') : !tie.played && tie.next ? shortDate(tie.next.utcDate) : '';
+  row += text(64, mid + 8, left, { size: 18, weight: 600, color: C.muted, anchor: 'start' });
+  row += text(W / 2 - 128, mid + 9, teamName(tie.a), { size: 26, weight: tie.winner === tie.a.id ? 800 : 700, color: colorOf(tie.a), anchor: 'end', maxWidth: 300 });
+  row += crestA ? `<image href="${crestA}" x="${W / 2 - 104}" y="${mid - 19}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>` : '';
+  row += `<rect x="${W / 2 - 52}" y="${mid - 22}" width="104" height="44" rx="12" fill="${tie.winner ? C.gold : 'rgba(255,255,255,0.12)'}"/>`;
+  row += text(W / 2, mid + 9, tie.played ? `${tie.ga} : ${tie.gb}` : 'VS', { size: 24, weight: 800, color: tie.winner ? '#1a1a1a' : C.white });
+  row += crestB ? `<image href="${crestB}" x="${W / 2 + 66}" y="${mid - 19}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>` : '';
+  row += text(W / 2 + 128, mid + 9, teamName(tie.b), { size: 26, weight: tie.winner === tie.b.id ? 800 : 700, color: colorOf(tie.b), anchor: 'start', maxWidth: 300 });
+  return row;
+}
+
+export async function renderBracketCard({ matches, table = [], season }) {
+  let body = listHeader('Ліга чемпіонів', season ? `плей-оф · сезон ${season}` : 'плей-оф');
+  let y = 150;
+
+  if (matches.length) {
+    const ties = buildTies(matches);
+    const crests = await Promise.all(ties.map((t) => Promise.all([loadCrest(t.a.crest), loadCrest(t.b.crest)])));
+    // Найсвіжіша стадія — зверху
+    for (const stage of [...Object.keys(STAGE_NAMES)]) {
+      const list = ties.map((t, i) => [t, i]).filter(([t]) => t.stage === stage);
+      if (!list.length) continue;
+      body += sectionTitle(y, STAGE_NAMES[stage]);
+      y += 36;
+      for (const [tie, i] of list) {
+        body += tieRow(y, tie, ...crests[i]);
+        y += 74;
+      }
+      y += 24;
+    }
+    body += text(W / 2, y + 6, 'золотим — хто пройшов далі · ліворуч — рахунки обох матчів', { size: 20, weight: 500, color: C.muted });
+    return toPng(svgDoc(y + 70, body));
+  }
+
+  // Плей-оф ще не почався: хто куди проходить з основного етапу
+  body += `<rect x="48" y="${y}" width="${W - 96}" height="90" rx="22" fill="${C.gold}" opacity="0.12"/>`;
+  body += text(W / 2, y + 38, 'Плей-оф стартує в лютому', { size: 28, weight: 800, color: C.gold });
+  body += text(W / 2, y + 72, '1–8 місця — одразу в 1/8 фіналу · 9–24 — раунд плей-оф · 25+ — вибувають', { size: 20, weight: 500, color: C.muted });
+  y += 130;
+  const crests = await Promise.all(table.slice(0, 24).map((r) => loadCrest(r.team.crest)));
+  const block = (title, from, to, color) => {
+    const list = table.slice(from, to);
+    if (!list.length) return;
+    body += sectionTitle(y, title);
+    y += 40;
+    const COLS = 4;
+    const CW = (W - 96) / COLS;
+    list.forEach((r, k) => {
+      const x = 48 + (k % COLS) * CW;
+      const top = y + Math.floor(k / COLS) * 70;
+      body += `<rect x="${x}" y="${top}" width="${CW - 12}" height="58" rx="14" fill="#fff" opacity="0.05"/>`;
+      body += text(x + 26, top + 37, r.position, { size: 20, weight: 800, color });
+      body += crests[from + k] ? `<image href="${crests[from + k]}" x="${x + 50}" y="${top + 11}" width="36" height="36" preserveAspectRatio="xMidYMid meet"/>` : '';
+      body += text(x + 96, top + 37, teamName(r.team), { size: 20, weight: 700, anchor: 'start', maxWidth: CW - 120 });
+    });
+    y += Math.ceil(list.length / COLS) * 70 + 30;
+  };
+  block('ОДРАЗУ В 1/8 ФІНАЛУ (ЗАРАЗ)', 0, 8, C.green);
+  block('РАУНД ПЛЕЙ-ОФ (ЗАРАЗ)', 8, 24, '#3b82f6');
+  return toPng(svgDoc(y + 40, body));
 }

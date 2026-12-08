@@ -106,6 +106,13 @@ export async function getLiveFixtures() {
   return data.response.filter((f) => OUR_LEAGUES.has(f.league.id));
 }
 
+// Один матч за id (з подіями) — для фінального рахунку трансляції. Кеш 1 хвилина
+export async function getFixtureById(fixtureId) {
+  checkKey();
+  const data = await request(`/fixtures?id=${fixtureId}`, 60 * 1000);
+  return data.response[0] || null;
+}
+
 // Шукає серед наших матчів (з українськими назвами) той самий матч, що й у API-Football
 export function matchForFixture(fixture, matches) {
   const kickoff = fixture.fixture.timestamp * 1000;

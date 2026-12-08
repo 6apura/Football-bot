@@ -75,10 +75,16 @@ export const DEFAULT_SETTINGS = {
   lineups: true, // надсилати склади
   goals: true, // надсилати голи
   final: true, // надсилати фінальний рахунок
+  digest: 9, // о котрій годині надсилати ранковий дайджест (0 — не надсилати)
 };
 
 export function getSettings(chatId) {
   return { ...DEFAULT_SETTINGS, ...db.settings[chatId] };
+}
+
+// Чати, які користуються ботом (мають улюблені команди або змінювали налаштування)
+export function knownChats() {
+  return [...new Set([...Object.keys(db.favorites), ...Object.keys(db.settings)])].map(Number);
 }
 
 export function updateSettings(chatId, patch) {

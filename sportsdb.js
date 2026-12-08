@@ -567,3 +567,26 @@ export async function getHeadToHead(matchId) {
     (m) => m.status === 'FINISHED' && ids.includes(m.homeTeam.id) && ids.includes(m.awayTeam.id)
   );
 }
+
+// ---------- 👤 Гравці ----------
+// Пошук за прізвищем (латиницею). Повертає лише футболістів. Кеш на добу
+
+const playerCache = new Map();
+
+async function cachedRequest(url) {
+  const hit = playerCache.get(url);
+  if (hit && Date.now() - hit.time < 24 * HOUR) return hit.data;
+  const data = await request(url);
+  playerCache.set(url, { data, time: Date.now() });
+  return data;
+}
+
+export async function searchPlayers(name) {
+  const data = await cachedRequest(`/searchplayers.php?p=${encodeURIComponent(name)}`);
+  return (data.player || []).filter((p) => p.strSport === 'Soccer' && p.strStatus !== 'Retired');
+}
+
+export async function lookupPlayer(id) {
+  const data = await cachedRequest(`/lookupplayer.php?id=${encodeURIComponent(id)}`);
+  return (data.players || data.player || [])[0] || null;
+}

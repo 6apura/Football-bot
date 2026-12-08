@@ -399,6 +399,16 @@ export async function getMatchesAround() {
   return [...linkMatches(data.matches), ...other];
 }
 
+// ---------- 🏆 Плей-оф Ліги чемпіонів ----------
+
+export const KNOCKOUT_STAGES = ['PLAYOFFS', 'LAST_16', 'QUARTER_FINALS', 'SEMI_FINALS', 'FINAL'];
+
+// Матчі плей-оф (season — рік початку сезону, наприклад 2025; без нього — поточний). Кеш 10 хв
+export async function getKnockout(code = 'CL', season) {
+  const data = await request(`/competitions/${code}/matches${season ? `?season=${season}` : ''}`, 10 * 60 * 1000);
+  return linkMatches(data.matches.filter((m) => KNOCKOUT_STAGES.includes(m.stage)));
+}
+
 // Один матч за id
 export async function getMatch(matchId) {
   if (sdb.isSportsDbMatchId(matchId)) return sdb.getMatch(matchId);

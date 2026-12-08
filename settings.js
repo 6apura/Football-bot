@@ -24,6 +24,9 @@ export const TIMEZONES = [
 // Варіанти нагадування про матч, хвилин (0 — вимкнено)
 export const REMIND_OPTIONS = [15, 30, 60, 120, 0];
 
+// Ранковий дайджест: о котрій годині (0 — вимкнено)
+export const DIGEST_OPTIONS = [7, 8, 9, 10, 12, 0];
+
 const storage = new AsyncLocalStorage();
 
 export function currentTz() {

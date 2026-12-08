@@ -13,6 +13,7 @@ import {
   getAllTeams,
   getSquad,
   getMatch,
+  getKnockout,
   getTeam,
 } from './football.js';
 import {
@@ -55,6 +56,8 @@ import {
   renderPredictIntroCard,
   renderPromptCard,
   renderInfoCard,
+  renderBracketCard,
+  renderPlayerCard,
 } from './cards.js';
 import {
   getFavorites,
@@ -65,8 +68,11 @@ import {
   getSettings,
   updateSettings,
 } from './db.js';
-import { withChat, TIMEZONES, REMIND_OPTIONS, cityOf } from './settings.js';
+import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
 import { startNotifier } from './notifier.js';
+import { startTracking, stopTracking, startTracker } from './tracker.js';
+import { startDigest, renderDigest, digestKeyboard } from './digest.js';
+import { findPlayer, getPlayerById, getPlayerStats, playerTeam, POSITIONS_UA, COUNTRIES_UA } from './players.js';
 
 if (!process.env.BOT_TOKEN || !process.env.FOOTBALL_API_KEY) {
   console.error('❌ Заповни BOT_TOKEN і FOOTBALL_API_KEY у файлі .env');
@@ -101,6 +107,7 @@ const BUTTONS = {
   leagues: '🏆 Ліги',
   live: '🔴 Live',
   settings: '⚙️ Налаштування',
+  player: '👤 Гравець',
 };
 
 const mainKeyboard = new Keyboard()
@@ -120,6 +127,7 @@ const mainKeyboard = new Keyboard()
   .text(BUTTONS.live)
   .danger()
   .row()
+  .text(BUTTONS.player)
   .text(BUTTONS.settings)
   .resized()
   .persistent()
@@ -161,18 +169,39 @@ async function sendLeaguesMenu(ctx) {
 }
 
 function actionsKeyboard(code) {
-  return new InlineKeyboard()
+  const keyboard = new InlineKeyboard()
     .text('📊 Таблиця', `table:${code}`)
     .text('👟 Бомбардири', `scorers:${code}`)
     .row()
     .text('📅 Розклад', `next:${code}`)
     .text('🏁 Результати', `results:${code}`)
-    .row()
-    .text('🔴 Live', 'live')
-    .danger()
-    .text('🏠 Усі ліги', 'menu')
-    .primary();
+    .row();
+  // Сітка плей-оф — є лише для Ліги чемпіонів (дані football-data)
+  if (code === 'CL') keyboard.text('🏆 Плей-оф', 'bracket:CL').success().row();
+  return keyboard.text('🔴 Live', 'live').danger().text('🏠 Усі ліги', 'menu').primary();
 }
+
+// 🏆 Плей-оф Ліги чемпіонів: пари з рахунками, а до старту плей-оф — хто куди проходить
+bot.callbackQuery(/^bracket:(\w+)$/, async (ctx) => {
+  const code = ctx.match[1];
+  await ctx.answerCallbackQuery({ text: 'Малюю сітку...' });
+  try {
+    const matches = await getKnockout(code);
+    const table = matches.length ? [] : await getStandings(code).catch(() => []);
+    await replyVisual(ctx, {
+      render: () => renderBracketCard({ matches, table }),
+      caption: `🏆 <b>${LEAGUES[code]}</b> · плей-оф`,
+      text: () =>
+        matches.length
+          ? '🏆 Плей-оф: картинку не вдалося намалювати, спробуй ще раз'
+          : '🏆 Плей-оф стартує в лютому: 1–8 місця — одразу в 1/8 фіналу, 9–24 — раунд плей-оф.',
+      reply_markup: actionsKeyboard(code),
+    });
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${error.message}`, { reply_markup: actionsKeyboard(code) });
+  }
+});
 
 // Кнопки під карткою команди, складом, деталями матчу.
 // current — що зараз показано (цю кнопку ховаємо)
@@ -288,7 +317,10 @@ const HELP_TEXT =
   '🎯 Прогнози — гра «Вгадай рахунок», /top — таблиця\n' +
   '🏆 Ліги — таблиці, бомбардири, розклад\n' +
   '🔴 Live — матчі, які йдуть зараз\n' +
-  '⚙️ Налаштування — часовий пояс і сповіщення\n\n' +
+  '👤 Гравець — картка гравця з фото і голами\n' +
+  '📡 Трансляція — кнопка в Live: матч оновлюється в одному повідомленні\n' +
+  '☀️ /today — матчі на сьогодні (а щоранку — дайджест)\n' +
+  '⚙️ Налаштування — часовий пояс, сповіщення, дайджест\n\n' +
   '🔎 <b>В будь-якому чаті:</b> напиши <code>@futbol_table_bot Арсенал</code>\n\n' +
   '<blockquote>Натисни кнопку — і бот спитає назву клубу.\n' +
   'У групах: /predict — прогнози, /top — таблиця.</blockquote>';
@@ -375,11 +407,23 @@ async function sendLive(ctx) {
   try {
     const live = await getLiveMatches();
     const count = live.matches.length;
+    // 📡 Трансляція — кнопка на кожен матч (лише для тих, що є в нашій базі)
+    const keyboard = new InlineKeyboard();
+    live.matches
+      .filter((m) => m.id)
+      .slice(0, 8)
+      .forEach((m, i) => {
+        if (i > 0 && i % 2 === 0) keyboard.row();
+        keyboard.text(`📡 ${m.homeTeam.shortName || m.homeTeam.name} – ${m.awayTeam.shortName || m.awayTeam.name}`, `track:${m.id}`);
+      });
+    keyboard.row().text('🔄 Оновити', 'live').success().text('🏠 Усі ліги', 'menu').primary();
     await replyVisual(ctx, {
       render: () => renderLiveCard(live),
-      caption: count ? `🔴 <b>Live</b> · матчів зараз: ${count}` : '🔴 <b>Live</b> · зараз матчів немає',
+      caption: count
+        ? `🔴 <b>Live</b> · матчів зараз: ${count}` + (live.matches.some((m) => m.id) ? '\n📡 Натисни на матч — і бот вестиме трансляцію в одному повідомленні' : '')
+        : '🔴 <b>Live</b> · зараз матчів немає',
       text: () => formatLive(live),
-      reply_markup: new InlineKeyboard().text('🔄 Оновити', 'live').success().text('🏠 Усі ліги', 'menu').primary(),
+      reply_markup: keyboard,
     });
   } catch (error) {
     console.error(error);
@@ -388,6 +432,43 @@ async function sendLive(ctx) {
 }
 
 bot.command('live', sendLive);
+
+// 📡 Трансляція матчу в одному повідомленні (див. tracker.js)
+bot.callbackQuery(/^track:(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery({ text: '📡 Запускаю трансляцію...' });
+  try {
+    await ctx.replyWithChatAction('upload_photo');
+    const match = await getMatch(Number(ctx.match[1]));
+    await startTracking(ctx, match);
+  } catch (error) {
+    console.error('Трансляція не запустилась:', error.message);
+    await ctx.reply(`📡 ${error.message}`);
+  }
+});
+
+bot.callbackQuery('untrack', async (ctx) => {
+  await ctx.answerCallbackQuery({ text: '⏹ Трансляцію зупинено' });
+  await stopTracking(ctx);
+});
+
+// ☀️ Матчі на сьогодні (те саме, що ранковий дайджест, але будь-коли)
+async function sendToday(ctx) {
+  try {
+    await ctx.replyWithChatAction('upload_photo');
+    const png = await renderDigest(ctx.chat.id);
+    if (!png) return ctx.reply('📭 Сьогодні в наших лігах матчів немає');
+    await ctx.replyWithPhoto(new InputFile(png, 'today.png'), {
+      caption: '📅 <b>Матчі на сьогодні</b> · ранковий дайджест налаштовується в ⚙️ Налаштуваннях',
+      parse_mode: 'HTML',
+      reply_markup: digestKeyboard(),
+    });
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${error.message}`);
+  }
+}
+
+bot.command('today', sendToday);
 
 bot.callbackQuery('live', async (ctx) => {
   await ctx.answerCallbackQuery({ text: 'Завантажую...' });
@@ -481,7 +562,10 @@ async function sendDetails(ctx, team) {
 
   // Картка матчу, а всі події текстом — за кнопкою «📝 Детально»
   keyboard.row();
-  if (data.isLive) keyboard.text('🔄 Оновити', `details:${team.id}`).success();
+  if (data.isLive) {
+    keyboard.text('🔄 Оновити', `details:${team.id}`).success();
+    if (data.match.id) keyboard.text('📡 Трансляція', `track:${data.match.id}`).danger();
+  }
   detailButton(keyboard, text);
   const { homeTeam, awayTeam } = data.match;
   await replyVisual(ctx, {
@@ -503,6 +587,11 @@ const SHOW = {
 async function findAndShow(ctx, query, show) {
   try {
     const team = await findTeam(query);
+    // Не команда? Може, це гравець (наприклад, просто написали «Мбаппе»)
+    if (!team && show === sendTeamCard) {
+      const found = await findPlayer(query).catch(() => null);
+      if (found) return sendPlayerCard(ctx, found.player, found.others);
+    }
     if (!team) {
       await ctx.reply(
         `🤷 Не знайшов команду «${escapeHtml(query)}».\nСпробуй інакше або англійською, наприклад <b>Arsenal</b>`,
@@ -698,6 +787,7 @@ const PROMPTS = {
   lineup: '📋 Склад на матч якої команди показати? Напиши назву, наприклад: <b>Ювентус</b>',
   details: '⚽ Деталі матчу якої команди показати? Напиши назву, наприклад: <b>Реал</b>',
   compare: '⚖️ Напиши дві команди через дефіс, наприклад: <b>Арсенал - Челсі</b>',
+  player: '👤 Напиши прізвище гравця, наприклад: <b>Мбаппе</b> або <b>Mudryk</b>',
 };
 
 const waiting = new Map();
@@ -714,8 +804,22 @@ const POPULAR_TEAMS = [
 ];
 const PICK_ACTION = { team: 'card', squad: 'squad', lineup: 'lineup', details: 'details' };
 
+// Відомі гравці для швидкого вибору: [кнопка, як шукати]
+const POPULAR_PLAYERS = [
+  ['Мбаппе', 'Mbappe'], ['Голанд', 'Haaland'], ['Ямаль', 'Yamal'],
+  ['Салах', 'Salah'], ['Кейн', 'Harry Kane'], ['Беллінгем', 'Bellingham'],
+  ['Мудрик', 'Mudryk'], ['Судаков', 'Sudakov'], ['Довбик', 'Dovbyk'],
+];
+
 async function quickPicks(ctx, mode) {
   const keyboard = new InlineKeyboard();
+  if (mode === 'player') {
+    POPULAR_PLAYERS.forEach(([label, term], i) => {
+      if (i > 0 && i % 3 === 0) keyboard.row();
+      keyboard.text(label, `pp:${term}`);
+    });
+    return keyboard;
+  }
   if (!PICK_ACTION[mode]) return keyboard; // для порівняння треба дві команди — без швидкого вибору
   const favoriteIds = getFavorites(ctx.chat.id);
   // Список команд потрібен лише для назв улюблених; після перезапуску він вантажиться довго —
@@ -741,7 +845,7 @@ async function askFor(ctx, mode) {
   const isGroup = ctx.chat.type !== 'private';
   // У групі просимо відповісти саме на це повідомлення — інакше бот не побачить відповідь
   const reply_markup = isGroup ? { force_reply: true, selective: true } : await quickPicks(ctx, mode);
-  const pickHint = !isGroup && PICK_ACTION[mode] ? '\n👇 Або обери команду нижче' : '';
+  const pickHint = isGroup ? '' : PICK_ACTION[mode] ? '\n👇 Або обери команду нижче' : mode === 'player' ? '\n👇 Або обери гравця нижче' : '';
   await replyVisual(ctx, {
     render: () => renderPromptCard(mode),
     caption: PROMPTS[mode] + pickHint,
@@ -752,8 +856,78 @@ async function askFor(ctx, mode) {
 
 async function handleQuery(ctx, mode, text) {
   if (mode === 'compare') return runCompare(ctx, text);
+  if (mode === 'player') return sendPlayer(ctx, text);
   return findAndShow(ctx, text, SHOW[mode]);
 }
+
+// ---------- 👤 Гравець ----------
+
+async function sendPlayerCard(ctx, player, others = []) {
+  const [team, stats] = await Promise.all([playerTeam(player), getPlayerStats(player)]);
+  const keyboard = new InlineKeyboard();
+  if (team) keyboard.text(`🛡 ${team.shortName || team.name}`, `card:${team.id}`).primary().row();
+  // Інші гравці з таким прізвищем
+  others.forEach((p, i) => {
+    if (i > 0 && i % 2 === 0) keyboard.row();
+    keyboard.text(`👤 ${p.strPlayer}`, `pid:${p.idPlayer}`);
+  });
+  const statLine = stats.map((s) => `${s.league}: ⚽ ${s.goals}`).join(' · ');
+  await replyVisual(ctx, {
+    render: () =>
+      renderPlayerCard({
+        player,
+        team,
+        stats,
+        position: POSITIONS_UA[player.strPosition] || player.strPosition,
+        country: COUNTRIES_UA[player.strNationality] || player.strNationality,
+      }),
+    caption:
+      `👤 <b>${escapeHtml(player.strPlayer)}</b>` +
+      (team || player.strTeam ? ` · ${escapeHtml(team?.name || player.strTeam)}` : '') +
+      (others.length ? '\n👇 Не той? Ось інші гравці з таким іменем' : ''),
+    text: () =>
+      `👤 <b>${escapeHtml(player.strPlayer)}</b>\n${escapeHtml(team?.name || player.strTeam || '')}\n` +
+      `${escapeHtml(POSITIONS_UA[player.strPosition] || player.strPosition || '')}\n${escapeHtml(statLine)}`,
+    reply_markup: keyboard,
+  });
+}
+
+async function sendPlayer(ctx, query) {
+  try {
+    await ctx.replyWithChatAction('upload_photo');
+    const found = await findPlayer(query);
+    if (!found) {
+      return ctx.reply(`🤷 Не знайшов гравця «${escapeHtml(query)}». Спробуй прізвище латиницею, наприклад <b>Mbappe</b>`, {
+        parse_mode: 'HTML',
+      });
+    }
+    await sendPlayerCard(ctx, found.player, found.others);
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${error.message}`);
+  }
+}
+
+bot.command('player', commandFor('player'));
+
+// Кнопки: відомий гравець (pp:Mbappe) або конкретний гравець за id (pid:34162098)
+bot.callbackQuery(/^pp:(.+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery({ text: 'Шукаю гравця...' });
+  waiting.delete(waitKey(ctx));
+  await sendPlayer(ctx, ctx.match[1]);
+});
+
+bot.callbackQuery(/^pid:(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery({ text: 'Завантажую...' });
+  try {
+    const player = await getPlayerById(ctx.match[1]);
+    if (!player) return ctx.reply('🤷 Не вдалося завантажити гравця');
+    await sendPlayerCard(ctx, player);
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${error.message}`);
+  }
+});
 
 // /team Арсенал — одразу показує; просто /team — питає назву
 function commandFor(mode) {
@@ -828,6 +1002,7 @@ async function runCompare(ctx, text) {
 
 const remindLabel = (minutes) => (minutes ? `за ${minutes} хв` : 'вимкнено');
 const onOff = (value) => (value ? '✅' : '❌');
+const digestLabel = (hour) => (hour ? `о ${String(hour).padStart(2, '0')}:00` : 'вимкнено');
 
 function settingsText(s) {
   const now = new Date().toLocaleTimeString('uk-UA', { timeZone: s.tz, hour: '2-digit', minute: '2-digit' });
@@ -835,7 +1010,8 @@ function settingsText(s) {
     '⚙️ <b>Налаштування</b>\n' +
     '━━━━━━━━━━━━━━━━\n\n' +
     `🕐 Часовий пояс: <b>${cityOf(s.tz)}</b> (зараз ${now})\n` +
-    `⏰ Нагадування про матч: <b>${remindLabel(s.remind)}</b>\n\n` +
+    `⏰ Нагадування про матч: <b>${remindLabel(s.remind)}</b>\n` +
+    `☀️ Ранковий дайджест: <b>${digestLabel(s.digest)}</b>\n\n` +
     '🔔 <b>Сповіщення про ⭐ мої команди:</b>\n' +
     `${onOff(s.lineups)} Склади на матч\n` +
     `${onOff(s.goals)} Голи\n` +
@@ -848,6 +1024,7 @@ function settingsKeyboard(s) {
   return new InlineKeyboard()
     .text(`🕐 ${cityOf(s.tz)}`, 'set:tzmenu')
     .text(`⏰ ${remindLabel(s.remind)}`, 'set:remind')
+    .text(`☀️ ${digestLabel(s.digest)}`, 'set:digest')
     .row()
     .text(`${onOff(s.lineups)} Склади`, 'set:t:lineups')
     .style(s.lineups ? 'success' : 'danger')
@@ -872,6 +1049,7 @@ function settingsCard(s) {
     city: cityOf(s.tz),
     now: new Date().toLocaleTimeString('uk-UA', { timeZone: s.tz, hour: '2-digit', minute: '2-digit' }),
     remind: remindLabel(s.remind),
+    digest: digestLabel(s.digest),
     lineups: s.lineups,
     goals: s.goals,
     final: s.final,
@@ -924,6 +1102,11 @@ bot.callbackQuery(/^set:(.+)$/, async (ctx) => {
     const next = REMIND_OPTIONS[(REMIND_OPTIONS.indexOf(s.remind) + 1) % REMIND_OPTIONS.length];
     s = updateSettings(chatId, { remind: next });
   }
+  if (action === 'digest') {
+    // По колу: 7 → 8 → 9 → 10 → 12 → вимкнено → 7
+    const next = DIGEST_OPTIONS[(DIGEST_OPTIONS.indexOf(s.digest) + 1) % DIGEST_OPTIONS.length];
+    s = updateSettings(chatId, { digest: next, digestDay: null }); // новий час — сьогодні теж можна надіслати
+  }
   if (action === 't' && ['lineups', 'goals', 'final'].includes(value)) s = updateSettings(chatId, { [value]: !s[value] });
 
   await ctx.answerCallbackQuery({ text: action === 'back' ? undefined : '✅ Збережено' });
@@ -941,7 +1124,7 @@ bot.hears(BUTTONS.live, sendLive);
 bot.hears(BUTTONS.favorites, sendFavorites);
 bot.hears(BUTTONS.predict, sendPredictIntro);
 bot.hears(BUTTONS.settings, sendSettings);
-for (const mode of ['team', 'squad', 'lineup', 'details', 'compare']) {
+for (const mode of ['team', 'squad', 'lineup', 'details', 'compare', 'player']) {
   bot.hears(BUTTONS[mode], (ctx) => askFor(ctx, mode));
 }
 
@@ -1049,6 +1232,8 @@ await safely('меню команд', () => bot.api.setMyCommands([
   { command: 'predict', description: '🎯 Гра «Вгадай рахунок»' },
   { command: 'top', description: '🏆 Таблиця прогнозистів' },
   { command: 'settings', description: '⚙️ Часовий пояс і сповіщення' },
+  { command: 'today', description: '☀️ Матчі на сьогодні' },
+  { command: 'player', description: '👤 Картка гравця: /player Мбаппе' },
   { command: 'help', description: '❓ Допомога' },
 ]));
 
@@ -1109,6 +1294,8 @@ getAllTeams()
   .catch((error) => console.error('Не вдалося завантажити команди:', error.message));
 
 startNotifier(bot);
+startTracker(bot);
+startDigest(bot);
 
 // Випадкова помилка в асинхронному коді не повинна вбивати весь процес
 process.on('unhandledRejection', (error) => console.error('Необроблена помилка:', error));
