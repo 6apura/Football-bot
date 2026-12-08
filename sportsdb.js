@@ -35,7 +35,9 @@ export const isSportsDbMatchId = (id) => id >= MATCH_OFFSET;
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
-// ---------- Запити з чергою (не частіше ніж раз на 3 секунди) ----------
+// ---------- Запити з чергою (не частіше ніж раз на 4 секунди) ----------
+// Безкоштовний ключ має ліміт запитів на хвилину. Якщо його перевищити, TheSportsDB
+// відповідає 429 і просить зачекати (Retry-After) — тоді чекаємо й пробуємо ще раз
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let queue = Promise.resolve();
@@ -43,14 +45,15 @@ let lastRequest = 0;
 
 function request(urlPath) {
   const run = async () => {
-    const wait = lastRequest + 3000 - Date.now();
+    const wait = lastRequest + 4000 - Date.now();
     if (wait > 0) await sleep(wait);
     lastRequest = Date.now();
 
     let response = await fetch(API_URL + urlPath);
     if (response.status === 429) {
       const retry = Number(response.headers.get('Retry-After')) || 60;
-      console.warn(`TheSportsDB: ліміт запитів, чекаю ${retry} с`);
+      // Це не помилка — звичайне очікування, тому console.log (а не warn: Railway фарбує його червоним)
+      console.log(`⏳ TheSportsDB просить зачекати ${retry} с (ліміт безкоштовного ключа) — чекаю`);
       await sleep((retry + 1) * 1000);
       lastRequest = Date.now();
       response = await fetch(API_URL + urlPath);
@@ -286,18 +289,29 @@ function currentSeason() {
 }
 
 const ROUNDS_FILE = path.join(DATA_DIR, 'sportsdb-rounds.json');
-let saved = {}; // { UPL: { "2026-2027": { "1": [події], ... } }, EL: {...} }
+// Файл переживає перезапуск бота (на Railway лежить на диску /data), тому після деплою
+// майже нічого не доводиться завантажувати заново:
+//   UPL: { "2026-2027": { "1": [події] — зіграний тур (не зміниться),
+//                         "16": { events, savedAt } — незіграний: довіряємо, поки він «свіжий» } }
+//   __info: { UPL: { season, last, time } } — номер поточного туру
+let saved = {};
 try {
   saved = JSON.parse(fs.readFileSync(ROUNDS_FILE, 'utf8'));
 } catch {
   // файлу ще немає — нічого страшного
 }
 
-function saveRound(code, season, number, events) {
-  saved[code] = { [season]: { ...saved[code]?.[season], [number]: events } }; // старі сезони не тримаємо
+function writeSaved() {
   fs.mkdirSync(path.dirname(ROUNDS_FILE), { recursive: true });
   fs.writeFileSync(ROUNDS_FILE + '.tmp', JSON.stringify(saved));
   fs.renameSync(ROUNDS_FILE + '.tmp', ROUNDS_FILE);
+}
+
+// done — тур зіграний: зберігаємо просто масив; інакше — з часом збереження
+function saveRound(code, season, number, events, done) {
+  const value = done ? events : { events, savedAt: Date.now() };
+  saved[code] = { [season]: { ...saved[code]?.[season], [number]: value } }; // старі сезони не тримаємо
+  writeSaved();
 }
 
 const rounds = new Map(); // "UPL:15" → { season, events, time, ttl }
@@ -305,10 +319,31 @@ const roundInfo = new Map(); // code → { season, last, time }
 
 const isDone = (e) => ['FINISHED', 'CANCELLED'].includes(statusOf(e));
 
-// Який зараз тур: беремо з останнього зіграного і найближчого матчу
+// Скільки довіряти незіграному туру:
+//  • є незавершений матч, що почнеться в найближчі 3 години або почався за останні 12
+//    (йде зараз чи ще не отримав фінальний рахунок) — 5 хв;
+//  • решта (майбутні тури, давно перенесені матчі) — 3 години: розклад змінюється рідко
+function freshFor(events) {
+  if (!events.length) return HOUR;
+  const now = Date.now();
+  const soon = events.some((e) => {
+    if (isDone(e)) return false;
+    const kickoff = Date.parse(utcDateOf(e));
+    return kickoff < now + 3 * HOUR && kickoff > now - 12 * HOUR;
+  });
+  return soon ? 5 * MINUTE : 3 * HOUR;
+}
+
+// Який зараз тур: беремо з останнього зіграного і найближчого матчу.
+// Пам'ятаємо 10 хвилин, а після перезапуску беремо з файлу, якщо йому менше години
 async function getRoundInfo(code) {
   const cached = roundInfo.get(code);
   if (cached && Date.now() - cached.time < 10 * MINUTE) return cached;
+  const fromFile = saved.__info?.[code];
+  if (!cached && fromFile && Date.now() - fromFile.time < HOUR) {
+    roundInfo.set(code, fromFile);
+    return fromFile;
+  }
   const { id } = COMPETITIONS[code];
   const [past, next] = await Promise.all([
     request(`/eventspastleague.php?id=${id}`),
@@ -321,31 +356,42 @@ async function getRoundInfo(code) {
     time: Date.now(),
   };
   roundInfo.set(code, info);
+  saved.__info = { ...saved.__info, [code]: info };
+  writeSaved();
   return info;
 }
 
 // Тур з кешем у пам'яті і у файлі.
 // Події зберігаємо "сирими" — команди підставляємо щоразу, бо зв'язки можуть з'явитися пізніше.
 //   key      — номер туру
-//   finished — чи цей шматок уже точно не зміниться (тоді пишемо у файл)
+//   finished — чи цей шматок уже точно не зміниться
 async function getChunk(code, season, key, url, finished) {
   const memoryKey = `${code}:${key}`;
   const cached = rounds.get(memoryKey);
   if (cached && cached.season === season && Date.now() - cached.time < cached.ttl) return cached.events;
 
+  // Після перезапуску — з файлу: зіграний тур завжди, незіграний — поки він «свіжий»
   const fromFile = saved[code]?.[season]?.[key];
   if (fromFile && !cached) {
-    rounds.set(memoryKey, { season, events: fromFile, time: Date.now(), ttl: 12 * HOUR });
-    return fromFile;
+    if (Array.isArray(fromFile)) {
+      rounds.set(memoryKey, { season, events: fromFile, time: Date.now(), ttl: 12 * HOUR });
+      return fromFile;
+    }
+    const age = Date.now() - fromFile.savedAt;
+    const fresh = freshFor(fromFile.events);
+    if (age < fresh) {
+      rounds.set(memoryKey, { season, events: fromFile.events, time: Date.now(), ttl: fresh - age });
+      return fromFile.events;
+    }
   }
 
   const data = await request(url);
   const events = data.events || [];
-  // Зігране вже не зміниться — кешуємо на 12 годин і пишемо у файл. Поточне — 5 хвилин
+  // Зігране вже не зміниться — кешуємо на 12 годин. Незігране — див. freshFor
   const done = finished(events);
-  const ttl = done ? 12 * HOUR : events.length ? 5 * MINUTE : HOUR;
+  const ttl = done ? 12 * HOUR : freshFor(events);
   rounds.set(memoryKey, { season, events, time: Date.now(), ttl });
-  if (done) saveRound(code, season, key, events);
+  saveRound(code, season, key, events, done);
   return events;
 }
 
