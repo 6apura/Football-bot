@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { createRequire } from 'module';
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
+import jpeg from 'jpeg-js';
 import { currentTz, cityOf } from './settings.js';
 
 const require = createRequire(import.meta.url);
@@ -36,6 +37,20 @@ async function toPng(svg) {
     font: { fontBuffers, defaultFontFamily: 'Montserrat', loadSystemFonts: false },
   });
   return Buffer.from(resvg.render().asPng());
+}
+
+// Готова картка PNG → JPEG. Inline-режим Telegram приймає за посиланням лише JPEG.
+// PNG «перемальовуємо» тим самим resvg (картинка всередині SVG) і стискаємо чистим JS
+export async function toJpeg(png, quality = 85) {
+  await init();
+  const width = png.readUInt32BE(16); // розміри — у заголовку PNG (IHDR)
+  const height = png.readUInt32BE(20);
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}">` +
+    `<rect width="100%" height="100%" fill="${C.bgBottom}"/>` +
+    `<image width="${width}" height="${height}" xlink:href="data:image/png;base64,${png.toString('base64')}"/></svg>`;
+  const image = new Resvg(svg).render();
+  return Buffer.from(jpeg.encode({ data: image.pixels, width: image.width, height: image.height }, quality).data);
 }
 
 // ---------- Кольори і дрібні помічники ----------

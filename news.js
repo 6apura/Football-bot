@@ -1,6 +1,7 @@
 // 📣 Автопости в канал. Бот сам публікує в канали, де він адміністратор:
 //
 //   ☀️ 09:00 — анонс «Сьогодні грають» + «Результати вчора» (альбом із двох карток)
+//   ⭐ 10:30 — «Матч дня»: картка-прев'ю головного матчу (форма, шанси, особисті зустрічі) + кнопка прогнозу
 //   🏁 одразу після фінального свистка — картка топ-матчу (великі клуби, українські клуби, голи українців)
 //   ⚽ під час топ-матчу — кожен гол (до 15 на день)
 //   🇺🇦 понеділок 10:00 — «Українці в Європі»: ігри, хвилини, голи, асисти, оцінки за тиждень
@@ -13,9 +14,10 @@
 // Пости однакові для всіх каналів: картинку малюємо раз, далі шлемо її file_id.
 
 import { InputFile, InputMediaBuilder, InlineKeyboard } from 'grammy';
-import { getMatchesAround, getMatchdayMatches, getStandings, LEAGUES } from './football.js';
+import { getMatchesAround, getMatchdayMatches, getStandings, getAllTeams, LEAGUES } from './football.js';
+import { compareTeams } from './compare.js';
 import { getMatchEvents, budgetLeft, recentLiveFixtures, matchForFixture, getFixtureById } from './lineups.js';
-import { renderDigestCard, renderMatchCard, renderStandingsCard, renderHotCard, renderUkrainiansCard, renderDaySummaryCard } from './cards.js';
+import { renderCompareCard, renderDigestCard, renderMatchCard, renderStandingsCard, renderHotCard, renderUkrainiansCard, renderDaySummaryCard } from './cards.js';
 import { collectDay, weekKey, weekSummary } from './ukrainians.js';
 import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
@@ -33,6 +35,9 @@ const MAX_BIG_RESULTS = 6; // топ-матчів на день окремими
 const NEWS_PER_POST = 3;
 const MAX_POLLS = 6; // опитувань «хто переможе?» на день
 const SUMMARY = { hour: 23, minute: 30 }; // підсумок дня
+const MATCH_OF_DAY = { hour: 10, minute: 30 };
+// Вага турніру для «Матчу дня»
+const LEAGUE_WEIGHT = { CL: 6, PL: 5, PD: 4, BL1: 3, SA: 3, UPL: 3, EL: 3, FL1: 2, ECL: 2 };
 const MAX_GOALS = 15; // голів топ-матчів на день
 const GOAL_RESERVE = 40; // автора гола шукаємо, лише поки запитів API-Football вдосталь
 const UA_COLLECT_HOUR = 8; // збираємо вчорашню статистику українців
@@ -389,6 +394,26 @@ function goalNote(goal) {
 }
 const minute = (e) => `${e.time.elapsed}${e.time.extra ? '+' + e.time.extra : ''}'`;
 
+// ⭐ Матч дня: найцікавіший матч сьогодні, що почнеться не раніше ніж за годину.
+// Бали: турнір + великі клуби + наші клуби в єврокубках. Нічого вартого — не публікуємо
+export function pickMatchOfDay(matches, now = Date.now()) {
+  const today = kyivDay(now);
+  let best = null;
+  let bestScore = 0;
+  for (const m of matches) {
+    if (!isUpcoming(m) || kyivDay(m.utcDate) !== today || Date.parse(m.utcDate) - now < HOUR) continue;
+    const code = m.competition?.code;
+    let score = LEAGUE_WEIGHT[code] || 0;
+    for (const t of [m.homeTeam, m.awayTeam]) {
+      if (BIG_CLUBS.has(t.id)) score += 4;
+      if (code !== 'UPL' && isUkrainianClub(t)) score += 5;
+    }
+    if (isBigMatch(m)) score += 4;
+    if (score > bestScore) [best, bestScore] = [m, score];
+  }
+  return bestScore >= 7 ? best : null;
+}
+
 async function tryEvents(m) {
   if (!process.env.API_FOOTBALL_KEY || budgetLeft() <= RESERVE) return { fixture: null, events: [] };
   try {
@@ -484,6 +509,26 @@ export function startNews(bot) {
     const hour = kyivHour();
     const greeting = hour >= 5 && hour < 12 ? '☀️ <b>Доброго ранку!</b>' : hour < 18 && hour >= 12 ? '🌤 <b>Доброго дня!</b>' : '🌙 <b>Доброго вечора!</b>';
     await postAlbum(pngs, `${greeting}\n${parts.join('\n')}\n\n#анонс #результати`, channels);
+    return true;
+  }
+
+  // ⭐ Матч дня: картка порівняння команд (форма, місця, шанси, особисті зустрічі) і кнопка прогнозу
+  async function postMatchOfDay(m, channels = getChannels()) {
+    const all = await getAllTeams().catch(() => []);
+    const full = (t) => all.find((x) => x.id === t.id) || t; // з лігою команди — для місця в таблиці
+    const comparison = await compareTeams(full(m.homeTeam), full(m.awayTeam));
+    const p = comparison.prediction;
+    const time = new Date(m.utcDate).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+    const league = (LEAGUES[m.competition?.code] || m.competition?.name || '').replace(/^[^\p{L}]+/u, '');
+    const caption =
+      `⭐ <b>МАТЧ ДНЯ</b>\n\n` +
+      `⚽ <b>${escape(name(m.homeTeam))} — ${escape(name(m.awayTeam))}</b>\n` +
+      `🏆 ${escape(league)} · ⏰ ${time} (${CITY})\n\n` +
+      `📈 Шанси: ${escape(name(m.homeTeam))} ${p.winA}% · нічия ${p.draw}% · ${escape(name(m.awayTeam))} ${p.winB}%\n` +
+      `🎯 Ймовірний рахунок: <b>${p.likelyScore}</b>\n\n` +
+      `А ти як думаєш? Вгадай рахунок у боті — за точний 3 очки 👇\n\n#матчдня`;
+    const png = await withTz(TZ, () => renderCompareCard(comparison));
+    await postPhoto(png, caption, channels, buttons([['🎯 Зробити прогноз', `predict_${m.id}`], ...tableButton(m)]));
     return true;
   }
 
@@ -904,6 +949,15 @@ export function startNews(bot) {
         await morning(channels);
       }
 
+      // ⭐ Матч дня о 10:30
+      const minuteNow = Number(new Date().toLocaleString('en-GB', { timeZone: TZ, minute: '2-digit' }));
+      if (channels.length && hour === MATCH_OF_DAY.hour && minuteNow >= MATCH_OF_DAY.minute && state.matchOfDay !== today) {
+        state.matchOfDay = today;
+        save();
+        const best = pickMatchOfDay(matches, now);
+        if (best) await postMatchOfDay(best, channels).catch((error) => console.error('Матч дня не вийшов:', error.message));
+      }
+
       // 📊 Таблиці після туру (перевіряємо кожен тур не частіше ніж раз на 30 хв)
       if (awake(hour)) {
         const rounds = new Map();
@@ -963,7 +1017,6 @@ export function startNews(bot) {
       }
 
       // 🌙 Підсумок дня о 23:30
-      const minuteNow = Number(new Date().toLocaleString('en-GB', { timeZone: TZ, minute: '2-digit' }));
       if (channels.length && hour === SUMMARY.hour && minuteNow >= SUMMARY.minute && state.summaryDay !== today) {
         state.summaryDay = today;
         save();
@@ -1001,6 +1054,7 @@ export function startNews(bot) {
     postGoal,
     postUkrainians,
     postDaySummary,
+    postMatchOfDay,
     fastCheck, // для тестів
     postNews,
     postHot,
@@ -1010,6 +1064,9 @@ export function startNews(bot) {
       // Ранковий анонс — лише до полудня, щоб увечері тест не писав «Доброго ранку»
       if (kyivHour() < 12) results.push((await morning(channels)) ? '☀️ анонс і результати' : '☀️ сьогодні й учора матчів не було');
       else results.push('☀️ ранковий анонс пропущено — він виходить щодня о 09:00');
+      const best = pickMatchOfDay((await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code)));
+      const motd = best ? await postMatchOfDay(best, channels).catch((error) => (console.error('Матч дня не вийшов:', error.message), false)) : false;
+      results.push(motd ? '⭐ матч дня' : '⭐ матчу дня зараз немає (топ-матч сьогодні, що почнеться не раніше ніж за годину)');
       results.push((await postHot(state, channels, 12 * HOUR)) ? '🔥 гаряча новина' : '🔥 гарячих новин зараз немає');
       results.push((await postNews(state, channels)) ? '📰 новини' : '📰 свіжих новин замало');
       return results;

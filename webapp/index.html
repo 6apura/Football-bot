@@ -72,6 +72,41 @@
   nav button { background: none; border: 0; color: var(--muted); font: 700 11px Montserrat, sans-serif; padding: 6px; }
   nav button i { display: block; font-style: normal; font-size: 22px; margin-bottom: 2px; }
   nav button.on { color: var(--gold); }
+  .match { cursor: pointer; }
+  .match:active { background: var(--panel2); }
+  /* ---------- Сторінка матчу ---------- */
+  .hero { margin: 4px 12px 10px; padding: 16px 10px; background: var(--panel); border-radius: 18px; text-align: center; }
+  .hero .league { color: var(--muted); font-size: 12px; font-weight: 700; margin-bottom: 12px; }
+  .hero .teams { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
+  .hero .side { display: flex; flex-direction: column; align-items: center; gap: 8px; font-weight: 800; font-size: 14px; min-width: 0; }
+  .hero .side span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .hero .side img { width: 56px; height: 56px; object-fit: contain; }
+  .hero .big { font-size: 34px; font-weight: 800; padding: 0 6px; white-space: nowrap; }
+  .hero .big.time { color: var(--gold); font-size: 26px; }
+  .hero .status { margin-top: 10px; font-size: 12px; font-weight: 800; color: var(--muted); }
+  .hero .status.live { color: var(--red); }
+  .hero .meta { margin-top: 6px; color: var(--muted); font-size: 11px; }
+  .event { display: grid; grid-template-columns: minmax(0, 1fr) 46px minmax(0, 1fr); align-items: center; padding: 7px 12px; font-size: 13px; }
+  .event .min { text-align: center; color: var(--gold); font-weight: 800; }
+  .event .who { min-width: 0; }
+  .event .who.home { text-align: right; }
+  .event small { display: block; color: var(--muted); font-size: 11px; }
+  .statrow { padding: 8px 14px; }
+  .statrow .vals { display: flex; justify-content: space-between; font-weight: 800; font-size: 13px; }
+  .statrow .vals span:nth-child(2) { color: var(--muted); font-weight: 700; font-size: 12px; }
+  .bars { display: flex; gap: 4px; margin-top: 5px; }
+  .bars div { height: 6px; border-radius: 3px; background: var(--panel2); flex: 1; overflow: hidden; display: flex; }
+  .bars div:first-child { justify-content: flex-end; }
+  .bars i { display: block; height: 100%; background: var(--gold); }
+  .bars div:last-child i { background: var(--muted); }
+  .lineups { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 12px; }
+  .lineup { background: var(--panel); border-radius: 14px; padding: 10px; font-size: 12px; min-width: 0; }
+  .lineup b { display: block; color: var(--gold); margin-bottom: 6px; }
+  .lineup div { padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lineup div span { display: inline-block; width: 22px; color: var(--muted); font-weight: 800; }
+  .split { display: flex; height: 30px; margin: 0 12px; border-radius: 10px; overflow: hidden; font-weight: 800; font-size: 12px; }
+  .split div { display: flex; align-items: center; justify-content: center; min-width: 34px; }
+  .note { color: var(--muted); font-size: 12px; text-align: center; margin: 8px 16px; line-height: 1.5; }
   .spinner { width: 28px; height: 28px; margin: 40px auto; border: 3px solid var(--panel2); border-top-color: var(--gold); border-radius: 50%; animation: s 1s linear infinite; }
   @keyframes s { to { transform: rotate(360deg); } }
 </style>
@@ -91,7 +126,7 @@
   try { tg?.setHeaderColor('#0d4a2b'); tg?.setBackgroundColor('#05200f'); } catch {}
 
   const app = document.getElementById('app');
-  const state = { tab: 'matches', day: 0, league: 'PL', view: 'table', leagues: [] };
+  const state = { tab: 'matches', day: 0, league: 'PL', view: 'table', leagues: [], match: null, matchLive: false };
 
   // Безпечне створення елементів: текст — лише через textContent (назви приходять з API)
   function h(tag, attrs = {}, ...children) {
@@ -128,7 +163,7 @@
       ? h('div', { class: 'score' + (live ? ' live' : '') }, `${m.score.home ?? 0} : ${m.score.away ?? 0}`,
           live ? h('span', { class: 'minute' }, m.status === 'PAUSED' ? 'перерва' : m.minute ? `${m.minute}'` : 'LIVE') : null)
       : h('div', { class: 'score time' }, ['POSTPONED', 'CANCELLED'].includes(m.status) ? 'перен.' : new Date(m.utcDate).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' }));
-    return h('div', { class: 'card match' },
+    return h('div', { class: 'card match', onclick: () => openMatch(m.id) },
       h('div', { class: 'team home' }, h('span', {}, m.home.name), crest(m.home)),
       score,
       h('div', { class: 'team' }, crest(m.away), h('span', {}, m.away.name)));
@@ -142,6 +177,7 @@
     if (!quiet) show(chips, spinner());
     try {
       const all = await api('/api/matches');
+      if (state.match || state.tab !== 'matches') return; // людина вже відкрила інший екран
       const day = localDay(Date.now() + state.day * 864e5);
       const list = all.filter((m) => localDay(m.utcDate) === day);
       const live = all.filter(isLive);
@@ -153,6 +189,136 @@
     } catch (e) {
       show(chips, errorView(e));
     }
+  }
+
+  // ---------- 🔍 Сторінка матчу ----------
+  const backChip = () => h('button', { class: 'chip', style: 'margin:6px 12px 8px', onclick: closeMatch }, '← Назад');
+  const section = (label) => h('div', { class: 'section' }, label);
+
+  async function openMatch(id, quiet = false) {
+    if (!quiet) {
+      state.match = id;
+      haptic();
+      window.scrollTo(0, 0);
+      try { tg?.BackButton.onClick(closeMatch); tg?.BackButton.show(); } catch {}
+      document.getElementById('title').textContent = 'МАТЧ';
+      document.getElementById('subtitle').textContent = '';
+      show(backChip(), spinner());
+    }
+    try {
+      const page = await api(`/api/match?id=${id}`);
+      if (state.match !== id) return; // поки вантажилось, людина вже повернулась назад
+      state.matchLive = isLive(page.match);
+      show(...matchView(page));
+    } catch (e) {
+      if (!quiet && state.match === id) show(backChip(), errorView(e));
+    }
+  }
+
+  function closeMatch() {
+    if (!state.match) return;
+    state.match = null;
+    try { tg?.BackButton.offClick(closeMatch); tg?.BackButton.hide(); } catch {}
+    haptic();
+    TABS[state.tab]();
+  }
+
+  const number = (v) => (v === null || v === undefined ? 0 : parseFloat(String(v)) || 0);
+  const eventIcon = (e) => (e.type === 'Goal' ? (e.detail === 'Missed Penalty' ? '❌' : '⚽') : e.type === 'Card' ? (/Red|Second/.test(e.detail) ? '🟥' : '🟨') : '📺');
+  function eventNote(e) {
+    if (e.type === 'Var') return `VAR: ${e.detail}`;
+    if (e.type !== 'Goal') return '';
+    return [e.detail === 'Own Goal' && 'автогол', e.detail === 'Penalty' && 'пенальті', e.detail === 'Missed Penalty' && 'незабитий пенальті', e.assist && `асист: ${e.assist}`]
+      .filter(Boolean).join(' · ');
+  }
+
+  function matchView({ match: m, events, statistics, lineups, h2h, predictions, details, bot }) {
+    const live = isLive(m);
+    const done = m.status === 'FINISHED';
+    const off = ['POSTPONED', 'CANCELLED'].includes(m.status);
+    const kickoff = new Date(m.utcDate);
+    const upcoming = !live && !done && !off && kickoff > Date.now();
+    const status = live ? (m.status === 'PAUSED' ? 'ПЕРЕРВА' : m.minute ? `🔴 ${m.minute}'` : '🔴 LIVE')
+      : done ? 'ЗАВЕРШЕНО' : off ? 'ПЕРЕНЕСЕНО'
+      : kickoff.toLocaleDateString('uk-UA', { weekday: 'long', day: 'numeric', month: 'long' });
+    const meta = [m.venue && `🏟 ${m.venue}`, m.referee && `👤 ${m.referee}`].filter(Boolean).join(' · ');
+    const nodes = [
+      backChip(),
+      h('div', { class: 'hero' },
+        h('div', { class: 'league' }, m.leagueName + (m.matchday ? ` · ${m.matchday} тур` : '')),
+        h('div', { class: 'teams' },
+          h('div', { class: 'side' }, crest(m.home), h('span', {}, m.home.name)),
+          live || done
+            ? h('div', { class: 'big' }, `${m.score.home ?? 0} : ${m.score.away ?? 0}`)
+            : h('div', { class: 'big time' }, off ? '—' : kickoff.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' })),
+          h('div', { class: 'side' }, crest(m.away), h('span', {}, m.away.name))),
+        h('div', { class: 'status' + (live ? ' live' : '') }, status),
+        meta ? h('div', { class: 'meta' }, meta) : null),
+    ];
+
+    if (upcoming && bot) {
+      nodes.push(h('button', { class: 'btn', onclick: () => {
+        haptic();
+        const link = `https://t.me/${bot}?start=predict_${m.id}`;
+        if (tg?.openTelegramLink) tg.openTelegramLink(link); else window.open(link);
+      } }, '🎯 Зробити прогноз'));
+    }
+
+    if (events.length) {
+      nodes.push(section('⚽ Події'), h('div', { class: 'card', style: 'padding:4px 0' }, events.map((e) => {
+        const home = e.side === 'home';
+        const note = eventNote(e);
+        const who = h('div', { class: 'who' + (home ? ' home' : '') },
+          home ? `${e.player} ${eventIcon(e)}` : `${eventIcon(e)} ${e.player}`, note ? h('small', {}, note) : null);
+        return h('div', { class: 'event' }, home ? who : h('div'), h('div', { class: 'min' }, `${e.minute ?? ''}${e.extra ? '+' + e.extra : ''}'`), home ? h('div') : who);
+      })));
+    }
+
+    if (statistics.length) {
+      nodes.push(section('📊 Статистика'), h('div', { class: 'card', style: 'padding:4px 0' }, statistics.map((s) => {
+        const a = number(s.home);
+        const b = number(s.away);
+        const total = a + b || 1;
+        return h('div', { class: 'statrow' },
+          h('div', { class: 'vals' }, h('span', {}, s.home ?? 0), h('span', {}, s.label), h('span', {}, s.away ?? 0)),
+          h('div', { class: 'bars' },
+            h('div', {}, h('i', { style: `width:${Math.round((a / total) * 100)}%` })),
+            h('div', {}, h('i', { style: `width:${Math.round((b / total) * 100)}%` }))));
+      })));
+    }
+
+    if (lineups.length) {
+      nodes.push(section('👥 Стартові склади'), h('div', { class: 'lineups' }, lineups.map((l) =>
+        h('div', { class: 'lineup' },
+          h('b', {}, `${l.side === 'home' ? m.home.name : m.away.name}${l.formation ? ' · ' + l.formation : ''}`),
+          l.players.map((p) => h('div', {}, h('span', {}, p.number ?? ''), p.name)),
+          l.coach ? h('div', { style: 'color:var(--muted);margin-top:4px' }, `Тренер: ${l.coach}`) : null))));
+    } else if (upcoming) {
+      nodes.push(h('div', { class: 'note' }, '👥 Стартові склади з’являться приблизно за годину до початку'));
+    }
+
+    if (predictions.total) {
+      const seg = (pct, label, style) => (pct ? h('div', { style: `width:${pct}%;${style}` }, pct >= 12 ? `${label} ${pct}%` : '') : null);
+      nodes.push(section('🎯 Прогнози вболівальників'),
+        h('div', { class: 'split' },
+          seg(predictions.home, m.home.name.slice(0, 10), 'background:var(--gold);color:#1a1a1a'),
+          seg(predictions.draw, 'Нічия', 'background:var(--panel2)'),
+          seg(predictions.away, m.away.name.slice(0, 10), 'background:#4fd1c5;color:#1a1a1a')),
+        h('div', { class: 'note' }, `Прогнозів: ${predictions.total} · найчастіший рахунок ${predictions.topScore}`));
+    }
+
+    if (h2h.length) {
+      nodes.push(section('⚔️ Особисті зустрічі'), ...h2h.map((x) => h('div', { class: 'card match', style: 'cursor:default' },
+        h('div', { class: 'team home' }, h('span', {}, x.home.name), crest(x.home)),
+        h('div', { class: 'score' }, `${x.score.home ?? '-'} : ${x.score.away ?? '-'}`,
+          h('span', { class: 'minute', style: 'color:var(--muted)' }, new Date(x.utcDate).toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit', year: '2-digit' }))),
+        h('div', { class: 'team' }, crest(x.away), h('span', {}, x.away.name)))));
+    }
+
+    if ((live || done) && !details) {
+      nodes.push(h('div', { class: 'note' }, '📊 Детальна статистика зараз недоступна — спробуй трохи пізніше'));
+    }
+    return nodes;
   }
 
   // ---------- 📊 Таблиці ----------
@@ -233,6 +399,7 @@
   const TABS = { matches: renderMatches, tables: renderTables, me: renderMe };
   for (const b of document.querySelectorAll('nav button')) {
     b.addEventListener('click', () => {
+      if (state.match) { state.match = null; try { tg?.BackButton.offClick(closeMatch); tg?.BackButton.hide(); } catch {} }
       state.tab = b.dataset.tab;
       document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x === b));
       haptic();
@@ -240,12 +407,16 @@
       TABS[state.tab]();
     });
   }
-  // Відкрити одразу потрібну вкладку: …/#tables, …/#me
+  // Відкрити одразу потрібну вкладку чи матч: …/#tables, …/#me, …/#match=123
   const start = location.hash.slice(1);
+  const startMatch = (start.match(/^match=(\d+)$/) || [])[1];
   if (TABS[start]) document.querySelector(`nav button[data-tab="${start}"]`).click();
+  else if (startMatch) openMatch(Number(startMatch));
   else renderMatches();
   // Live оновлюється сам кожні 30 с (лише на вкладці матчів)
-  setInterval(() => { if (state.tab === 'matches' && !document.hidden) renderMatches(true); }, 30000);
+  setInterval(() => { if (state.tab === 'matches' && !state.match && !document.hidden) renderMatches(true); }, 30000);
+  // Відкритий матч, що йде зараз, — раз на хвилину
+  setInterval(() => { if (state.match && state.matchLive && !document.hidden) openMatch(state.match, true); }, 60000);
 </script>
 </body>
 </html>

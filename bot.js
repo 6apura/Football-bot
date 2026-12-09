@@ -80,6 +80,8 @@ import {
   addDonation,
   getMeta,
   setMeta,
+  backupSummary,
+  replaceDb,
 } from './db.js';
 import { startAlerts, notifyStarted, statsText, isOwner, ownerId, startBackup, sendBackup } from './owner.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
@@ -87,7 +89,7 @@ import { startNotifier, quickScoreKeyboard } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
 import { startDigest, renderDigest, digestKeyboard } from './digest.js';
 import { startNews } from './news.js';
-import { startWebApp, webAppUrl } from './webapp.js';
+import { startWebApp, webAppUrl, cardUrl, warmCard, leagueFromQuery, isLiveQuery } from './webapp.js';
 import { findPlayer, getPlayerById, getPlayerStats, playerTeam, POSITIONS_UA, COUNTRIES_UA } from './players.js';
 
 if (!process.env.BOT_TOKEN || !process.env.FOOTBALL_API_KEY) {
@@ -355,6 +357,8 @@ async function openDeepLink(ctx, payload) {
   if ((m = payload.match(/^player_([A-Za-z_]+)$/))) return sendPlayer(ctx, m[1].replace(/_/g, ' ').trim());
   if (payload === 'donate') return sendDonate(ctx);
   if (payload === 'app') return sendApp(ctx);
+  if (payload === 'live') return sendLive(ctx);
+  if ((m = payload.match(/^predict_(\d+)$/))) return askPrediction(ctx, Number(m[1]));
   return false; // channel та невідомі — звичайне привітання
 }
 
@@ -565,6 +569,7 @@ let newsApi = null; // див. startNews() внизу
 const CHANNEL_HELP =
   `📣 <b>Що й коли бот публікуватиме</b> (час: ${cityOf(process.env.CHANNEL_TZ || 'Europe/Prague')}):\n\n` +
   '☀️ <b>09:00</b> — матчі дня + учорашні результати\n' +
+  '⭐ <b>10:30</b> — «Матч дня»: прев’ю головного матчу і кнопка прогнозу\n' +
   '📰 <b>Щогодини з 10 до 22</b> — головна новина години окремим постом: фото, суть, цитата, «читати далі» (football.ua, sport.ua; про українців — першими)\n' +
   '🗳 <b>За годину до топ-матчу</b> — опитування «Хто переможе?», після свистка — скільки вгадали\n' +
   '⚽ <b>Під час топ-матчу</b> — кожен гол з автором (до 15 на день)\n' +
@@ -640,6 +645,73 @@ bot.command('backup', async (ctx) => {
   } catch (error) {
     console.error(error);
     await ctx.reply(`❌ ${escapeHtml(error.description || error.message)}`);
+  }
+});
+
+// ♻️ /restore: власник надсилає файл резервної копії (db-….json) — бот показує, що в ньому,
+// і після підтвердження замінює всі дані. Перед заміною надсилає копію поточних даних
+const pendingRestore = new Map(); // userId → { data, time }
+
+bot.command('restore', async (ctx) => {
+  if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');
+  await ctx.reply(
+    '♻️ <b>Відновлення з резервної копії</b>\n\n' +
+      'Надішли мені сюди файл <code>db-….json</code> (той, що приходить щоночі або на /backup). ' +
+      'Я покажу, що в ньому, і попрошу підтвердити.',
+    { parse_mode: 'HTML' }
+  );
+});
+
+bot.on('message:document', async (ctx, next) => {
+  const doc = ctx.message.document;
+  if (ctx.chat.type !== 'private' || !isOwner(ctx.from?.id) || !/\.json$/i.test(doc.file_name || '')) return next();
+  try {
+    if (doc.file_size > 20 * 1024 * 1024) throw new Error('файл завеликий (Telegram віддає ботам до 20 МБ)');
+    const file = await ctx.getFile();
+    const response = await fetch(`https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${file.file_path}`, {
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) throw new Error(`не вдалося завантажити файл (${response.status})`);
+    let data;
+    try {
+      data = JSON.parse(await response.text());
+    } catch {
+      throw new Error('файл не є JSON — можливо, пошкоджений');
+    }
+    const s = backupSummary(data);
+    pendingRestore.set(ctx.from.id, { data, time: Date.now() });
+    await ctx.reply(
+      `♻️ <b>Відновити дані з «${escapeHtml(doc.file_name)}»?</b>\n\n` +
+        `💬 чатів: ${s.chats}\n⭐ з улюбленими командами: ${s.favorites}\n🎯 прогнозистів: ${s.predictors} · відкритих матчів: ${s.open}\n` +
+        `📣 каналів: ${s.channels} · донатів: ${s.donations}\n\n` +
+        '⚠️ Усі поточні дані бота буде замінено. Перед цим я надішлю тобі їхню копію.',
+      {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().text('✅ Відновити', 'restore:yes').danger().text('Скасувати', 'restore:no'),
+      }
+    );
+  } catch (error) {
+    await ctx.reply(`❌ Не можу відновити: ${escapeHtml(error.message)}`);
+  }
+});
+
+bot.callbackQuery(/^restore:(yes|no)$/, async (ctx) => {
+  const pending = pendingRestore.get(ctx.from.id);
+  pendingRestore.delete(ctx.from.id);
+  if (!isOwner(ctx.from.id)) return ctx.answerCallbackQuery({ text: '🔒 Лише для власника', show_alert: true });
+  await ctx.editMessageReplyMarkup({ reply_markup: undefined }).catch(() => {});
+  if (ctx.match[1] === 'no') return ctx.answerCallbackQuery({ text: 'Скасовано' });
+  if (!pending || Date.now() - pending.time > 15 * 60 * 1000) {
+    return ctx.answerCallbackQuery({ text: '⌛ Час вийшов — надішли файл ще раз', show_alert: true });
+  }
+  await ctx.answerCallbackQuery({ text: 'Відновлюю…' });
+  try {
+    await sendBackup(bot, ctx.chat.id); // копія поточних даних — на випадок, якщо файл був не той
+    replaceDb(pending.data);
+    await ctx.reply('✅ <b>Дані відновлено.</b> Прогнози, улюблені команди, налаштування й канали — з файлу.', { parse_mode: 'HTML' });
+  } catch (error) {
+    console.error('Відновлення не вдалося:', error.message);
+    await ctx.reply(`❌ Не вдалося відновити: ${escapeHtml(error.description || error.message)}`);
   }
 });
 
@@ -922,8 +994,13 @@ bot.callbackQuery('predict', async (ctx) => {
 // Натиснули на матч — просимо написати рахунок
 bot.callbackQuery(/^pm:(\d+)$/, async (ctx) => {
   await ctx.answerCallbackQuery();
+  await askPrediction(ctx, Number(ctx.match[1]));
+});
+
+// Прогноз на конкретний матч: кнопки з рахунками (з меню, з каналу «Матч дня», з Mini App)
+async function askPrediction(ctx, matchId) {
   try {
-    const match = await getMatch(Number(ctx.match[1]));
+    const match = await getMatch(matchId);
     if (Date.parse(match.utcDate) <= Date.now()) {
       await ctx.reply('⏱ Матч уже почався — прогнози закрито.');
       return;
@@ -939,7 +1016,7 @@ bot.callbackQuery(/^pm:(\d+)$/, async (ctx) => {
     console.error(error);
     await ctx.reply(`❌ ${error.message}`);
   }
-});
+}
 
 async function savePrediction(ctx, match, text) {
   const parsed = text.match(/^(\d{1,2})\s*[:\-–— ]\s*(\d{1,2})$/);
@@ -1531,11 +1608,77 @@ for (const mode of ['team', 'squad', 'lineup', 'details', 'compare', 'player']) 
 
 // ---------- 🔎 Inline-режим: @futbol_table_bot Арсенал у будь-якому чаті ----------
 
+// Картка-картинка для inline-відповіді. Малюємо її заздалегідь (до 6 с; не встигли — наступний запит уже отримає готову), щоб Telegram
+// одразу отримав готовий JPEG. Без домену Mini App картинок немає — тоді лише текст
+async function inlineCard(kind, arg, { id, title, description, caption, payload }) {
+  const url = cardUrl(kind, arg);
+  if (!url) return null;
+  const ready = await Promise.race([
+    warmCard(kind, arg).then(() => true, () => false),
+    new Promise((resolve) => setTimeout(() => resolve(false), 6000)), // не встигли — пропускаємо, малюнок дограється у фоні
+  ]);
+  if (!ready) return null;
+  return {
+    type: 'photo',
+    id,
+    photo_url: url,
+    thumbnail_url: url,
+    title,
+    description,
+    caption: `${caption}\n🤖 @${bot.botInfo.username}`,
+    parse_mode: 'HTML',
+    reply_markup: new InlineKeyboard().url('⚽ Відкрити в боті', `https://t.me/${bot.botInfo.username}?start=${payload}`),
+  };
+}
+
+const tableCard = (code) =>
+  inlineCard('table', code, {
+    id: `table-${code}`,
+    title: `📊 ${LEAGUES[code]}`,
+    description: 'Турнірна таблиця картинкою',
+    caption: `📊 <b>${LEAGUES[code]}</b> · турнірна таблиця`,
+    payload: `table_${code}`,
+  });
+const liveCard = () =>
+  inlineCard('live', 'now', {
+    id: 'live',
+    title: '🔴 Live — матчі зараз',
+    description: 'Рахунки матчів, що йдуть',
+    caption: '🔴 <b>Live</b> · рахунки зараз',
+    payload: 'live',
+  });
+
 bot.on('inline_query', async (ctx) => {
   const query = ctx.inlineQuery.query.trim();
   const results = [];
   try {
-    if (query.length >= 2) {
+    const league = leagueFromQuery(query);
+    if (!query) {
+      // Порожній запит — підказки: live і таблиці головних ліг
+      results.push(...(await Promise.all([liveCard(), ...['PL', 'PD', 'CL', 'UPL', 'BL1', 'SA'].map(tableCard)])).filter(Boolean));
+    } else if (isLiveQuery(query)) {
+      const card = await liveCard();
+      if (card) results.push(card);
+      else {
+        results.push({
+          type: 'article',
+          id: 'live-text',
+          title: '🔴 Live — матчі зараз',
+          input_message_content: { message_text: formatLive(await getLiveMatches()), parse_mode: 'HTML' },
+        });
+      }
+    } else if (league) {
+      const card = await tableCard(league);
+      if (card) results.push(card);
+      else {
+        results.push({
+          type: 'article',
+          id: `table-text-${league}`,
+          title: `📊 ${LEAGUES[league]}`,
+          input_message_content: { message_text: formatStandings(LEAGUES[league], await getStandings(league)), parse_mode: 'HTML' },
+        });
+      }
+    } else if (query.length >= 2) {
       if (splitTeams(query).length === 2) {
         const result = await buildComparison(query);
         if (result.text) {
@@ -1552,6 +1695,14 @@ bot.on('inline_query', async (ctx) => {
         if (team) {
           const [matches, full] = await Promise.all([getTeamMatches(team.id), getSquad(team.id)]);
           const thumb = team.crest?.endsWith('.png') ? { thumbnail_url: team.crest } : {};
+          const card = await inlineCard('team', team.id, {
+            id: `team-card-${team.id}`,
+            title: `🛡 ${team.name}`,
+            description: 'Картка команди: форма, результати, матчі',
+            caption: `🛡 <b>${escapeHtml(team.name)}</b>`,
+            payload: `team_${team.id}`,
+          });
+          if (card) results.push(card);
           results.push(
             {
               type: 'article',
@@ -1713,7 +1864,15 @@ startNotifier(bot);
 startBackup(bot);
 
 // 📱 Mini App: вебсервер і кнопка «📱 Застосунок» біля поля вводу в особистих чатах
-startWebApp();
+startWebApp({
+  username: () => {
+    try {
+      return bot.botInfo.username;
+    } catch {
+      return null; // бот ще стартує
+    }
+  },
+});
 if (webAppUrl()) {
   safely('кнопка застосунку', () =>
     bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: '📱 Застосунок', web_app: { url: webAppUrl() } } }),

@@ -139,6 +139,29 @@ export function predictionsFor(matchId) {
   return Object.values(db.predictions[matchId] || {});
 }
 
+// Що думають прогнозисти бота: частки П1/Х/П2 у відсотках і найпопулярніший рахунок
+export function predictionSplit(matchId) {
+  const all = predictionsFor(matchId);
+  if (!all.length) return { total: 0 };
+  const count = { home: 0, draw: 0, away: 0 };
+  const scores = new Map();
+  for (const p of all) {
+    count[p.home > p.away ? 'home' : p.home === p.away ? 'draw' : 'away']++;
+    const score = `${p.home}:${p.away}`;
+    scores.set(score, (scores.get(score) || 0) + 1);
+  }
+  const pct = (n) => Math.round((n / all.length) * 100);
+  const home = pct(count.home);
+  const draw = pct(count.draw);
+  return {
+    total: all.length,
+    home,
+    draw,
+    away: 100 - home - draw,
+    topScore: [...scores].sort((a, b) => b[1] - a[1])[0][0],
+  };
+}
+
 export function hasPredictions(matchId) {
   return Boolean(db.predictions[matchId]);
 }
@@ -301,5 +324,38 @@ export function setOwnerIfMissing(userId) {
 export const getMeta = (key) => db.meta[key];
 export function setMeta(key, value) {
   db.meta[key] = value;
+  save();
+}
+
+// ---------- ♻️ Відновлення з резервної копії (/restore) ----------
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Перевіряє, що це справді наш db.json, і коротко описує, що в ньому. Інакше — помилка
+export function backupSummary(data) {
+  if (!isObject(data)) throw new Error('це не резервна копія бота');
+  const keys = ['favorites', 'predictions', 'points', 'settings', 'users'];
+  if (!keys.some((k) => k in data)) throw new Error('у файлі немає даних бота (улюблених, прогнозів, налаштувань)');
+  for (const k of Object.keys(EMPTY)) {
+    if (!(k in data) || data[k] === null) continue;
+    const ok = Array.isArray(EMPTY[k]) ? Array.isArray(data[k]) : isObject(EMPTY[k]) ? isObject(data[k]) : true;
+    if (!ok) throw new Error(`пошкоджене поле «${k}»`);
+  }
+  const count = (v) => Object.keys(v || {}).length;
+  return {
+    chats: count(data.users),
+    favorites: count(data.favorites),
+    predictors: Object.values(data.points || {}).reduce((n, chat) => n + count(chat), 0),
+    open: count(data.predictions),
+    channels: count(data.channels),
+    donations: (data.donations || []).length,
+  };
+}
+
+// Замінює всі дані в пам'яті й на диску — без перезапуску бота
+export function replaceDb(data) {
+  backupSummary(data);
+  for (const key of Object.keys(db)) delete db[key];
+  Object.assign(db, structuredClone(EMPTY), data);
   save();
 }

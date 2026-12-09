@@ -308,6 +308,26 @@ export async function getMatchEvents(match) {
   return { fixture, events: withOurNames(await getEvents(fixture, true), fixture, match) };
 }
 
+// Сторінка матчу в Mini App: події, статистика, склади — лише те, що попросили.
+// Під час матчу події кешуємо на 5 хв (а не 1), щоб перегляди не з'їли денний ліміт запитів
+export async function getMatchDetails(match, { live = false, events = true, statistics = false, lineups = false } = {}) {
+  checkKey();
+  const fixture = await findFixture(match);
+  if (!fixture) return null;
+  const id = fixture.fixture.id;
+  const [eventList, stats, lineup] = await Promise.all([
+    events ? request(`/fixtures/events?fixture=${id}`, live ? 5 * 60 * 1000 : 6 * HOUR).then((d) => d.response) : [],
+    statistics ? getStatistics(fixture, false) : [],
+    lineups ? getLineups(id) : [],
+  ]);
+  return {
+    fixture,
+    events: withOurNames(eventList, fixture, match),
+    statistics: withOurNames(stats, fixture, match),
+    lineups: withOurNames(lineup, fixture, match),
+  };
+}
+
 // Голи матчу (для сповіщень "хто забив")
 export async function getGoals(match) {
   const { events } = await getMatchEvents(match);
