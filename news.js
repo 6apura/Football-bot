@@ -481,7 +481,9 @@ export function startNews(bot) {
     const parts = [];
     if (today) parts.push(`📅 Матчі сьогодні (час: ${CITY})`);
     if (finished.length) parts.push(`🏁 Учорашні результати: ${finished.length}`);
-    await postAlbum(pngs, `☀️ <b>Доброго ранку!</b>\n${parts.join('\n')}\n\n#анонс #результати`, channels);
+    const hour = kyivHour();
+    const greeting = hour >= 5 && hour < 12 ? '☀️ <b>Доброго ранку!</b>' : hour < 18 && hour >= 12 ? '🌤 <b>Доброго дня!</b>' : '🌙 <b>Доброго вечора!</b>';
+    await postAlbum(pngs, `${greeting}\n${parts.join('\n')}\n\n#анонс #результати`, channels);
     return true;
   }
 
@@ -1005,7 +1007,9 @@ export function startNews(bot) {
     async postNow(channels) {
       const state = newsState();
       const results = [];
-      results.push((await morning(channels)) ? '☀️ анонс і результати' : '☀️ сьогодні й учора матчів не було');
+      // Ранковий анонс — лише до полудня, щоб увечері тест не писав «Доброго ранку»
+      if (kyivHour() < 12) results.push((await morning(channels)) ? '☀️ анонс і результати' : '☀️ сьогодні й учора матчів не було');
+      else results.push('☀️ ранковий анонс пропущено — він виходить щодня о 09:00');
       results.push((await postHot(state, channels, 12 * HOUR)) ? '🔥 гаряча новина' : '🔥 гарячих новин зараз немає');
       results.push((await postNews(state, channels)) ? '📰 новини' : '📰 свіжих новин замало');
       return results;
