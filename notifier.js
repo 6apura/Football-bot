@@ -9,7 +9,7 @@
 
 import { getMatchesAround, getMatch } from './football.js';
 import { InputFile, InlineKeyboard } from 'grammy';
-import { getMatchLineups, getMatchEvents, budgetLeft, getLiveFixtures, matchForFixture } from './lineups.js';
+import { getMatchLineups, getMatchEvents, budgetLeft, recentLiveFixtures, matchForFixture } from './lineups.js';
 import { renderMatchCard } from './cards.js';
 import {
   allFavoriteTeamIds,
@@ -272,7 +272,6 @@ export function startNotifier(bot) {
   // раз на 3 хвилини питаємо API-Football (один запит — усі live-матчі одразу).
   // Коли ліміт API-Football підходить до резерву — працюємо лише з football-data
   const LIVE_EVERY = 3 * MINUTE;
-  let lastLive = { time: 0, fixtures: [] };
 
   async function realtimeScores(favoriteMatches) {
     const result = new Map();
@@ -283,16 +282,9 @@ export function startNotifier(bot) {
     );
     if (playing.length === 0 || !HAS_LINEUP_API()) return result;
 
-    if (now - lastLive.time >= LIVE_EVERY && budgetLeft() > RESERVE) {
-      try {
-        lastLive = { time: now, fixtures: await getLiveFixtures() };
-      } catch (error) {
-        console.error('Live з API-Football недоступний:', error.message);
-      }
-    }
-    if (now - lastLive.time > LIVE_EVERY + MINUTE) return result; // дані застаріли
-
-    for (const fixture of lastLive.fixtures) {
+    // Спільно з каналом: один запит на 3 хв, хоч би хто питав
+    const fixtures = await recentLiveFixtures({ every: LIVE_EVERY, reserve: RESERVE });
+    for (const fixture of fixtures || []) {
       const ours = matchForFixture(fixture, playing);
       if (ours) result.set(ours.id, fixture);
     }

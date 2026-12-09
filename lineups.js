@@ -116,6 +116,23 @@ export async function getLiveFixtures() {
   return data.response.filter((f) => OUR_LEAGUES.has(f.league.id));
 }
 
+// Спільні live-дані для сповіщень і каналу: щонайбільше один запит на `every` мс,
+// хто б не питав. reserve — скільки запитів не чіпати (для команд користувачів).
+// Повертає null, якщо свіжих даних немає (тоді працюємо з football-data)
+let liveShared = { time: 0, fixtures: [] };
+export async function recentLiveFixtures({ every = 3 * 60 * 1000, reserve = 25 } = {}) {
+  if (!process.env.API_FOOTBALL_KEY) return null;
+  if (Date.now() - liveShared.time >= every && budgetLeft() > reserve) {
+    try {
+      liveShared = { time: Date.now(), fixtures: await getLiveFixtures() };
+    } catch (error) {
+      liveShared = { time: Date.now(), fixtures: null }; // не повторюємо одразу
+      console.error('Live з API-Football недоступний:', error.message);
+    }
+  }
+  return Date.now() - liveShared.time > every + 60 * 1000 ? null : liveShared.fixtures;
+}
+
 // Один матч за id (з подіями) — для фінального рахунку трансляції. Кеш 1 хвилина
 export async function getFixtureById(fixtureId) {
   checkKey();

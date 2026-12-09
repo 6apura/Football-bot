@@ -14,7 +14,7 @@
 
 import { InputFile, InputMediaBuilder, InlineKeyboard } from 'grammy';
 import { getMatchesAround, getMatchdayMatches, getStandings, LEAGUES } from './football.js';
-import { getMatchEvents, budgetLeft } from './lineups.js';
+import { getMatchEvents, budgetLeft, recentLiveFixtures, matchForFixture, getFixtureById } from './lineups.js';
 import { renderDigestCard, renderMatchCard, renderStandingsCard, renderNewsCard, renderHotCard, renderUkrainiansCard, renderDaySummaryCard } from './cards.js';
 import { collectDay, weekKey, weekSummary } from './ukrainians.js';
 import { ALIASES, findPlayer } from './players.js';
@@ -46,6 +46,7 @@ const RESERVE = 25; // запити API-Football, які лишаємо кори
 
 const OUR_LEAGUES = new Set(Object.keys(LEAGUES));
 const TABLE_LEAGUES = new Set(['PL', 'PD', 'BL1', 'SA', 'FL1', 'CL', 'UPL']);
+const FT = new Set(['FT', 'AET', 'PEN']); // фінальний свисток в API-Football
 const DONE = new Set(['FINISHED', 'AWARDED', 'POSTPONED', 'CANCELLED']);
 
 // Великі клуби (id football-data): матчі між ними — окремим постом
@@ -615,11 +616,58 @@ export function startNews(bot) {
     return true;
   }
 
-  let running = false;
+  // ⏱ Рахунок у реальному часі. football-data на безкоштовному тарифі запізнюється на кілька
+  // (іноді 10+) хвилин, тому для топ-матчів беремо рахунок з API-Football — ті самі дані, що й
+  // для особистих сповіщень (один спільний запит на 3 хв, ліміт не зростає).
+  // Матч зник із live-списку після 90+ хв — питаємо його окремо (1 запит), чи пролунав свисток
+  async function realtimeMatches(matches, state) {
+    const now = Date.now();
+    const watched = matches.filter(
+      (m) => isBigMatch(m) && m.status !== 'FINISHED' && now >= Date.parse(m.utcDate) && now - Date.parse(m.utcDate) < 4 * HOUR
+    );
+    if (!watched.length) return matches;
+    const fixtures = await recentLiveFixtures({ every: 3 * MINUTE, reserve: GOAL_RESERVE });
+    if (!fixtures) return matches; // свіжих даних немає — лишаємось на football-data
+    const byMatch = new Map();
+    for (const f of fixtures) {
+      const ours = matchForFixture(f, watched);
+      if (ours) byMatch.set(ours.id, f);
+    }
+    for (const m of watched) {
+      const known = (state.live[m.id] ??= { time: now }); // без рахунку: старі голи після перезапуску не шлемо
+      if (byMatch.has(m.id)) {
+        known.fixtureId = byMatch.get(m.id).fixture.id;
+        continue;
+      }
+      // Був у live, тепер немає, і вже минуло 95+ хв — можливо, фінальний свисток
+      if (!known.fixtureId || known.final || now - Date.parse(m.utcDate) < 95 * MINUTE) continue;
+      if (now - (known.ftCheck || 0) < 5 * MINUTE || budgetLeft() <= GOAL_RESERVE) continue;
+      known.ftCheck = now;
+      const f = await getFixtureById(known.fixtureId).catch(() => null);
+      if (f && FT.has(f.fixture.status.short)) {
+        known.final = { home: f.goals.home ?? 0, away: f.goals.away ?? 0 };
+      } else if (f && !FT.has(f.fixture.status.short)) {
+        byMatch.set(m.id, f); // ще грають (наприклад, додатковий час)
+      }
+    }
+    return matches.map((m) => {
+      const known = state.live[m.id];
+      if (m.status === 'FINISHED' || !known) return m;
+      if (known.final) return { ...m, status: 'FINISHED', score: { ...m.score, fullTime: known.final }, realtime: true };
+      const f = byMatch.get(m.id);
+      if (!f) return m;
+      const status = ['HT', 'BT'].includes(f.fixture.status.short) ? 'PAUSED' : 'IN_PLAY';
+      return { ...m, status, score: { ...m.score, fullTime: { home: f.goals.home ?? 0, away: f.goals.away ?? 0 } }, realtime: true };
+    });
+  }
 
-  async function check() {
-    if (running) return;
-    running = true;
+  // ⚡ Швидка перевірка щохвилини: голи, фінальні свистки, опитування.
+  // Окремо від повільної (новини, таблиці, статистика), щоб ніщо її не затримувало
+  let fastRunning = false;
+
+  async function fastCheck() {
+    if (fastRunning) return;
+    fastRunning = true;
     const state = newsState();
     try {
       const channels = getChannels();
@@ -627,21 +675,17 @@ export function startNews(bot) {
       const hour = kyivHour();
       const today = kyivDay();
       state.results ??= {};
-      state.tables ??= {};
+      state.live ??= {};
 
       // Каналів немає — лише позначаємо завершені матчі, щоб новий канал не отримав старе
-      const matches = (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code));
-
-      // ☀️ Ранковий пост
-      if (channels.length && hour === MORNING_HOUR && state.morningDay !== today) {
-        state.morningDay = today;
-        save();
-        await morning(channels);
-      }
+      const matches = await realtimeMatches(
+        (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code)),
+        state
+      );
 
       // ⚽ Голи топ-матчів: порівнюємо рахунок з попереднім
-      state.live ??= {};
       if (state.goalDay !== today) [state.goalDay, state.goalCount] = [today, 0];
+      const total = (s) => s.split(':').map(Number).reduce((a, b) => a + b, 0);
       for (const m of matches) {
         if (!isBigMatch(m)) continue;
         const kickoff = Date.parse(m.utcDate);
@@ -651,15 +695,18 @@ export function startNews(bot) {
         }
         if (!isLive(m)) continue; // фінальний рахунок публікує «Результати»
         const current = scoreOf(m);
+        const source = m.realtime ? 'api' : 'fd';
         const known = state.live[m.id];
-        if (!known) {
-          state.live[m.id] = { score: current, time: now }; // бот перезапустився посеред матчу — старі голи не шлемо
+        if (!known || known.score === undefined) {
+          state.live[m.id] = { ...known, score: current, source, time: now }; // бот перезапустився посеред матчу — старі голи не шлемо
           continue;
         }
         if (known.score === current) continue;
-        const total = (s) => s.split(':').map(Number).reduce((a, b) => a + b, 0);
         const newGoals = total(current) - total(known.score);
+        // football-data «відстає» від уже показаного рахунку API-Football — це затримка, а не скасований гол
+        if (newGoals < 0 && source === 'fd' && known.source === 'api') continue;
         known.score = current;
+        known.source = source;
         known.time = now;
         save();
         if (newGoals <= 0 || !channels.length || !awake(hour) || state.goalCount >= MAX_GOALS) continue; // скасований гол — мовчимо
@@ -678,6 +725,58 @@ export function startNews(bot) {
         state.bigCount++;
         save();
         await postResult(m);
+      }
+
+      // 🗳 Опитування за ~годину до топ-матчу; після свистка — скільки вгадали
+      state.polls ??= {};
+      if (state.pollDay !== today) [state.pollDay, state.pollCount] = [today, 0];
+      for (const m of matches) {
+        const poll = state.polls[m.id];
+        if (poll) {
+          if (m.status === 'FINISHED' && !poll.closed) {
+            poll.closed = true;
+            save();
+            await closePoll(m, poll);
+          }
+          continue;
+        }
+        const left = Date.parse(m.utcDate) - now;
+        if (!channels.length || !isUpcoming(m) || !isBigMatch(m) || left > 75 * MINUTE || left < 20 * MINUTE) continue;
+        if (!awake(hour) || state.pollCount >= MAX_POLLS) continue;
+        state.pollCount++;
+        await postPoll(m, state);
+        save();
+      }
+      for (const [id, p] of Object.entries(state.polls)) if (now - p.time > 48 * HOUR) delete state.polls[id];
+      save();
+    } catch (error) {
+      console.error('Помилка автопостів (live):', error.message);
+    } finally {
+      fastRunning = false;
+    }
+  }
+
+  let running = false;
+
+  async function check() {
+    if (running) return;
+    running = true;
+    const state = newsState();
+    try {
+      const channels = getChannels();
+      const now = Date.now();
+      const hour = kyivHour();
+      const today = kyivDay();
+      state.results ??= {};
+      state.tables ??= {};
+
+      const matches = (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code));
+
+      // ☀️ Ранковий пост
+      if (channels.length && hour === MORNING_HOUR && state.morningDay !== today) {
+        state.morningDay = today;
+        save();
+        await morning(channels);
       }
 
       // 📊 Таблиці після туру (перевіряємо кожен тур не частіше ніж раз на 30 хв)
@@ -738,28 +837,6 @@ export function startNews(bot) {
         }
       }
 
-      // 🗳 Опитування за ~годину до топ-матчу; після свистка — скільки вгадали
-      state.polls ??= {};
-      if (state.pollDay !== today) [state.pollDay, state.pollCount] = [today, 0];
-      for (const m of matches) {
-        const poll = state.polls[m.id];
-        if (poll) {
-          if (m.status === 'FINISHED' && !poll.closed) {
-            poll.closed = true;
-            save();
-            await closePoll(m, poll);
-          }
-          continue;
-        }
-        const left = Date.parse(m.utcDate) - now;
-        if (!channels.length || !isUpcoming(m) || !isBigMatch(m) || left > 75 * MINUTE || left < 20 * MINUTE) continue;
-        if (!awake(hour) || state.pollCount >= MAX_POLLS) continue;
-        state.pollCount++;
-        await postPoll(m, state);
-        save();
-      }
-      for (const [id, p] of Object.entries(state.polls)) if (now - p.time > 48 * HOUR) delete state.polls[id];
-
       // 🌙 Підсумок дня о 23:30
       const minuteNow = Number(new Date().toLocaleString('en-GB', { timeZone: TZ, minute: '2-digit' }));
       if (channels.length && hour === SUMMARY.hour && minuteNow >= SUMMARY.minute && state.summaryDay !== today) {
@@ -786,8 +863,10 @@ export function startNews(bot) {
     }
   }
 
+  setInterval(fastCheck, MINUTE);
   setInterval(check, 2 * MINUTE);
-  setTimeout(check, 20 * 1000); // перша перевірка — коли бот трохи «прогріється»
+  setTimeout(fastCheck, 15 * 1000); // перша перевірка — коли бот трохи «прогріється»
+  setTimeout(check, 30 * 1000);
   console.log('📣 Автопости в канали увімкнено');
 
   // Для /channeltest: одразу ранковий пост і новини в канали цієї людини
@@ -797,6 +876,7 @@ export function startNews(bot) {
     postGoal,
     postUkrainians,
     postDaySummary,
+    fastCheck, // для тестів
     async postNow(channels) {
       const state = newsState();
       const results = [];
