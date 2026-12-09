@@ -87,3 +87,22 @@ test('Прогноз в один клік: 9 рахунків сіткою 3×3 
   assert.equal(reminder.at(-1)[0].callback_data, 'qpoff');
   assert.equal(quickScoreKeyboard(42, { custom: false }).inline_keyboard.flat().length, 9);
 });
+
+test('Mini App: підпис Telegram (initData) — справжній приймаємо, підроблений і старий ні', async () => {
+  const crypto = await import('node:crypto');
+  const { checkInitData } = await import('../webapp.js');
+  const token = '123:TEST';
+  const sign = (fields) => {
+    const check = Object.entries(fields).map(([k, v]) => `${k}=${v}`).sort().join('\n');
+    const secret = crypto.createHmac('sha256', 'WebAppData').update(token).digest();
+    const hash = crypto.createHmac('sha256', secret).update(check).digest('hex');
+    return new URLSearchParams({ ...fields, hash }).toString();
+  };
+  const user = JSON.stringify({ id: 42, first_name: 'Вова' });
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(checkInitData(sign({ auth_date: now, user }), token)?.id, 42);
+  assert.equal(checkInitData(sign({ auth_date: now, user }).replace('42', '43'), token), null); // підробили id
+  assert.equal(checkInitData(sign({ auth_date: now, user }), '123:OTHER'), null); // чужий бот
+  assert.equal(checkInitData(sign({ auth_date: now - 2 * 86400, user }), token), null); // старий
+  assert.equal(checkInitData('', token), null);
+});

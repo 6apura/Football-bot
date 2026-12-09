@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Футбол · @futbol_table_bot</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  @font-face { font-family: Montserrat; src: url(/fonts/Montserrat-Medium.ttf); font-weight: 500; }
+  @font-face { font-family: Montserrat; src: url(/fonts/Montserrat-Bold.ttf); font-weight: 700; }
+  @font-face { font-family: Montserrat; src: url(/fonts/Montserrat-ExtraBold.ttf); font-weight: 800; }
+  :root {
+    --bg: #05200f; --bg2: #0d4a2b; --panel: rgba(255,255,255,.06); --panel2: rgba(255,255,255,.1);
+    --gold: #f5c542; --text: #fff; --muted: #9fc3ad; --red: #ef4444; --green: #22c55e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; overflow-x: hidden; }
+  body {
+    font-family: Montserrat, system-ui, sans-serif; color: var(--text); font-weight: 500;
+    background: linear-gradient(180deg, var(--bg2), var(--bg) 60%) fixed; padding-bottom: 84px;
+  }
+  header { padding: 18px 16px 6px; display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  header .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  h1 { margin: 0; font-size: 22px; font-weight: 800; color: var(--gold); letter-spacing: .5px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 16px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip {
+    flex: none; border: 1px solid rgba(245,197,66,.35); background: var(--panel); color: var(--text);
+    padding: 8px 14px; border-radius: 999px; font: 700 13px Montserrat, sans-serif; display: flex; gap: 6px; align-items: center;
+  }
+  .chip img { width: 18px; height: 18px; object-fit: contain; }
+  .chip.on { background: var(--gold); color: #1a1a1a; border-color: var(--gold); }
+  .section { margin: 14px 16px 6px; color: var(--gold); font-size: 12px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; }
+  .card { margin: 0 12px 8px; background: var(--panel); border-radius: 14px; }
+  .match { display: grid; grid-template-columns: minmax(0, 1fr) 74px minmax(0, 1fr); align-items: center; padding: 10px 12px; gap: 8px; }
+  .team { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; min-width: 0; }
+  .team span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .team.home { justify-content: flex-end; text-align: right; }
+  .team img, .crest { width: 24px; height: 24px; object-fit: contain; flex: none; }
+  .score { text-align: center; background: var(--panel2); border-radius: 10px; padding: 6px 0; font-weight: 800; font-size: 15px; }
+  .score.time { color: var(--gold); }
+  .score.live { background: var(--red); }
+  .minute { display: block; font-size: 10px; font-weight: 700; opacity: .9; }
+  table { width: calc(100% - 24px); margin: 0 12px; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+  table th:nth-child(2), table td.name { width: 42%; }
+  th { color: var(--muted); font-size: 11px; font-weight: 800; padding: 6px 4px; text-align: center; }
+  td { padding: 8px 4px; text-align: center; border-top: 1px solid rgba(255,255,255,.06); }
+  td.name { text-align: left; font-weight: 700; }
+  td.name div { display: flex; align-items: center; gap: 8px; }
+  td.name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  td.name div { min-width: 0; }
+  td img { width: 22px; height: 22px; object-fit: contain; flex: none; }
+  td.pts { color: var(--gold); font-weight: 800; }
+  .pos { display: inline-block; width: 24px; height: 24px; line-height: 24px; border-radius: 50%; font-weight: 800; }
+  .pos.top { background: var(--green); }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 12px; }
+  .stat { background: var(--panel); border-radius: 14px; padding: 14px 8px; text-align: center; }
+  .stat b { display: block; font-size: 26px; font-weight: 800; }
+  .stat small { color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+  .stat.gold b { color: var(--gold); }
+  .row { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; }
+  .empty { text-align: center; color: var(--muted); padding: 36px 20px; line-height: 1.5; }
+  .btn {
+    display: block; margin: 14px 12px; padding: 14px; border-radius: 14px; border: 0; width: calc(100% - 24px);
+    background: var(--gold); color: #1a1a1a; font: 800 15px Montserrat, sans-serif;
+  }
+  nav {
+    position: fixed; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(3, 1fr);
+    background: rgba(5,32,15,.96); border-top: 1px solid rgba(245,197,66,.25); padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+  }
+  nav button { background: none; border: 0; color: var(--muted); font: 700 11px Montserrat, sans-serif; padding: 6px; }
+  nav button i { display: block; font-style: normal; font-size: 22px; margin-bottom: 2px; }
+  nav button.on { color: var(--gold); }
+  .spinner { width: 28px; height: 28px; margin: 40px auto; border: 3px solid var(--panel2); border-top-color: var(--gold); border-radius: 50%; animation: s 1s linear infinite; }
+  @keyframes s { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header><h1 id="title">МАТЧІ</h1><span class="sub" id="subtitle"></span></header>
+<main id="app"></main>
+<nav>
+  <button data-tab="matches" class="on"><i>⚽</i>Матчі</button>
+  <button data-tab="tables"><i>📊</i>Таблиці</button>
+  <button data-tab="me"><i>👤</i>Я</button>
+</nav>
+<script>
+  const tg = window.Telegram?.WebApp;
+  tg?.ready();
+  tg?.expand();
+  try { tg?.setHeaderColor('#0d4a2b'); tg?.setBackgroundColor('#05200f'); } catch {}
+
+  const app = document.getElementById('app');
+  const state = { tab: 'matches', day: 0, league: 'PL', view: 'table', leagues: [] };
+
+  // Безпечне створення елементів: текст — лише через textContent (назви приходять з API)
+  function h(tag, attrs = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v);
+    }
+    for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) el.append(c instanceof Node ? c : String(c));
+    return el;
+  }
+  const crest = (t) => (t?.crest ? h('img', { src: t.crest, alt: '', loading: 'lazy', onerror: (e) => e.target.remove() }) : null);
+  const spinner = () => h('div', { class: 'spinner' });
+  const show = (...nodes) => app.replaceChildren(...nodes);
+  const haptic = () => { try { tg?.HapticFeedback.selectionChanged(); } catch {} };
+
+  async function api(path) {
+    const res = await fetch(path, { headers: { 'X-Init-Data': tg?.initData || '' } });
+    if (!res.ok) throw new Error(res.status === 401 ? 'auth' : 'Дані тимчасово недоступні');
+    return res.json();
+  }
+  const errorView = (e) => h('div', { class: 'empty' }, '😔 ', e.message === 'auth' ? 'Відкрий застосунок через бота в Telegram' : e.message);
+
+  // ---------- ⚽ Матчі ----------
+  const localDay = (d) => new Date(d).toLocaleDateString('sv-SE');
+  const isLive = (m) => m.status === 'IN_PLAY' || m.status === 'PAUSED';
+
+  function matchRow(m) {
+    const done = m.status === 'FINISHED';
+    const live = isLive(m);
+    const score = live || done
+      ? h('div', { class: 'score' + (live ? ' live' : '') }, `${m.score.home ?? 0} : ${m.score.away ?? 0}`,
+          live ? h('span', { class: 'minute' }, m.status === 'PAUSED' ? 'перерва' : m.minute ? `${m.minute}'` : 'LIVE') : null)
+      : h('div', { class: 'score time' }, ['POSTPONED', 'CANCELLED'].includes(m.status) ? 'перен.' : new Date(m.utcDate).toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' }));
+    return h('div', { class: 'card match' },
+      h('div', { class: 'team home' }, h('span', {}, m.home.name), crest(m.home)),
+      score,
+      h('div', { class: 'team' }, crest(m.away), h('span', {}, m.away.name)));
+  }
+
+  async function renderMatches(quiet = false) {
+    document.getElementById('title').textContent = 'МАТЧІ';
+    const days = [[-1, 'Вчора'], [0, 'Сьогодні'], [1, 'Завтра']];
+    const chips = h('div', { class: 'chips' }, days.map(([d, label]) =>
+      h('button', { class: 'chip' + (state.day === d ? ' on' : ''), onclick: () => { state.day = d; haptic(); renderMatches(); } }, label)));
+    if (!quiet) show(chips, spinner());
+    try {
+      const all = await api('/api/matches');
+      const day = localDay(Date.now() + state.day * 864e5);
+      const list = all.filter((m) => localDay(m.utcDate) === day);
+      const live = all.filter(isLive);
+      document.getElementById('subtitle').textContent = live.length ? `🔴 зараз грають: ${live.length}` : '';
+      if (!list.length) return show(chips, h('div', { class: 'empty' }, '📭 Цього дня в наших лігах матчів немає'));
+      const groups = new Map();
+      for (const m of list) groups.set(m.leagueName, [...(groups.get(m.leagueName) || []), m]);
+      show(chips, ...[...groups].flatMap(([name, ms]) => [h('div', { class: 'section' }, name), ...ms.map(matchRow)]));
+    } catch (e) {
+      show(chips, errorView(e));
+    }
+  }
+
+  // ---------- 📊 Таблиці ----------
+  async function renderTables() {
+    document.getElementById('title').textContent = 'ТАБЛИЦІ';
+    document.getElementById('subtitle').textContent = '';
+    if (!state.leagues.length) {
+      show(spinner());
+      try { state.leagues = await api('/api/leagues'); } catch (e) { return show(errorView(e)); }
+    }
+    const chips = h('div', { class: 'chips' }, state.leagues.map((l) =>
+      h('button', { class: 'chip' + (state.league === l.code ? ' on' : ''), onclick: () => { state.league = l.code; haptic(); renderTables(); } },
+        h('img', { src: l.logo, alt: '', onerror: (e) => e.target.remove() }), l.title)));
+    const views = h('div', { class: 'chips' },
+      [['table', 'Таблиця'], ['scorers', 'Бомбардири']].map(([v, label]) =>
+        h('button', { class: 'chip' + (state.view === v ? ' on' : ''), onclick: () => { state.view = v; haptic(); renderTables(); } }, label)));
+    show(chips, views, spinner());
+    try {
+      if (state.view === 'table') {
+        const rows = await api(`/api/standings?code=${state.league}`);
+        if (!rows.length) return show(chips, views, h('div', { class: 'empty' }, 'Таблиця поки недоступна'));
+        show(chips, views, h('table', {},
+          h('tr', {}, h('th', {}, '#'), h('th', { style: 'text-align:left' }, 'Команда'), h('th', {}, 'І'), h('th', {}, 'В'), h('th', {}, 'Н'), h('th', {}, 'П'), h('th', {}, 'РМ'), h('th', {}, 'О')),
+          rows.map((r) => h('tr', {},
+            h('td', {}, h('span', { class: 'pos' + (r.position <= 4 ? ' top' : '') }, r.position)),
+            h('td', { class: 'name' }, h('div', {}, crest(r.team), h('span', {}, r.team.name))),
+            h('td', {}, r.played), h('td', {}, r.won), h('td', {}, r.draw), h('td', {}, r.lost),
+            h('td', {}, r.gd > 0 ? `+${r.gd}` : r.gd), h('td', { class: 'pts' }, r.points)))));
+      } else {
+        const rows = await api(`/api/scorers?code=${state.league}`);
+        if (!rows.length) return show(chips, views, h('div', { class: 'empty' }, 'Бомбардирів для цього турніру немає в безкоштовних даних'));
+        show(chips, views, h('table', {},
+          h('tr', {}, h('th', {}, '#'), h('th', { style: 'text-align:left' }, 'Гравець'), h('th', {}, '⚽'), h('th', {}, '🅰️')),
+          rows.map((r, i) => h('tr', {},
+            h('td', {}, h('span', { class: 'pos' + (i < 3 ? ' top' : '') }, i + 1)),
+            h('td', { class: 'name' }, h('div', {}, crest(r.team), h('span', {}, r.name))),
+            h('td', { class: 'pts' }, r.goals), h('td', {}, r.assists)))));
+      }
+    } catch (e) {
+      show(chips, views, errorView(e));
+    }
+  }
+
+  // ---------- 👤 Я ----------
+  async function renderMe() {
+    document.getElementById('title').textContent = 'МІЙ ПРОФІЛЬ';
+    document.getElementById('subtitle').textContent = '';
+    show(spinner());
+    try {
+      const me = await api('/api/me');
+      document.getElementById('subtitle').textContent = me.name || '';
+      const stat = (value, label, gold) => h('div', { class: 'stat' + (gold ? ' gold' : '') }, h('b', {}, value), h('small', {}, label));
+      const nodes = [
+        h('div', { class: 'section' }, '🎯 Вгадай рахунок'),
+        h('div', { class: 'stats' }, stat(me.points, 'ОЧКИ', true), stat(me.exact, 'ТОЧНІ'), stat(me.played, 'ПРОГНОЗІВ')),
+        h('div', { class: 'stats', style: 'margin-top:8px' }, stat(me.week, 'ЦЕЙ ТИЖДЕНЬ'), stat(me.outcome, 'ВГАДАНІ'), stat(me.open, 'ЧЕКАЮТЬ')),
+      ];
+      if (me.chats.length) {
+        nodes.push(h('div', { class: 'section' }, '🏆 Місце в таблицях'));
+        for (const c of me.chats.sort((a, b) => a.place - b.place)) {
+          nodes.push(h('div', { class: 'card row' }, h('span', {}, c.group ? '👥 Група' : '👤 Особистий чат'),
+            h('b', {}, `${c.place} з ${c.players} · ${c.points} оч.`)));
+        }
+      }
+      nodes.push(h('div', { class: 'section' }, '⭐ Мої команди'));
+      if (me.favorites.length) {
+        for (const t of me.favorites) nodes.push(h('div', { class: 'card row' }, h('div', { class: 'team' }, crest(t), h('span', {}, t.name))));
+      } else {
+        nodes.push(h('div', { class: 'empty' }, 'Ще немає. У боті натисни ⭐ під карткою команди — і отримуватимеш її голи й нагадування'));
+      }
+      nodes.push(h('button', { class: 'btn', onclick: () => tg?.close() }, '🎯 Зробити прогноз у боті'));
+      show(...nodes);
+    } catch (e) {
+      show(errorView(e));
+    }
+  }
+
+  const TABS = { matches: renderMatches, tables: renderTables, me: renderMe };
+  for (const b of document.querySelectorAll('nav button')) {
+    b.addEventListener('click', () => {
+      state.tab = b.dataset.tab;
+      document.querySelectorAll('nav button').forEach((x) => x.classList.toggle('on', x === b));
+      haptic();
+      window.scrollTo(0, 0);
+      TABS[state.tab]();
+    });
+  }
+  // Відкрити одразу потрібну вкладку: …/#tables, …/#me
+  const start = location.hash.slice(1);
+  if (TABS[start]) document.querySelector(`nav button[data-tab="${start}"]`).click();
+  else renderMatches();
+  // Live оновлюється сам кожні 30 с (лише на вкладці матчів)
+  setInterval(() => { if (state.tab === 'matches' && !document.hidden) renderMatches(true); }, 30000);
+</script>
+</body>
+</html>

@@ -85,6 +85,7 @@ import { startNotifier, quickScoreKeyboard } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
 import { startDigest, renderDigest, digestKeyboard } from './digest.js';
 import { startNews } from './news.js';
+import { startWebApp, webAppUrl } from './webapp.js';
 import { findPlayer, getPlayerById, getPlayerStats, playerTeam, POSITIONS_UA, COUNTRIES_UA } from './players.js';
 
 if (!process.env.BOT_TOKEN || !process.env.FOOTBALL_API_KEY) {
@@ -334,6 +335,7 @@ async function openDeepLink(ctx, payload) {
   if ((m = payload.match(/^team_(\d+)$/))) return sendTeamCard(ctx, await getTeam(Number(m[1])));
   if ((m = payload.match(/^player_([A-Za-z_]+)$/))) return sendPlayer(ctx, m[1].replace(/_/g, ' ').trim());
   if (payload === 'donate') return sendDonate(ctx);
+  if (payload === 'app') return sendApp(ctx);
   return false; // channel та невідомі — звичайне привітання
 }
 
@@ -591,6 +593,25 @@ bot.command('stats', async (ctx) => {
     await ctx.reply(`❌ ${escapeHtml(error.message)}`);
   }
 });
+
+// 📱 Mini App — застосунок усередині Telegram (див. webapp.js)
+async function sendApp(ctx) {
+  const url = webAppUrl();
+  if (!url) return ctx.reply('📱 Застосунок ще не налаштований.');
+  // Кнопка web_app працює лише в особистому чаті; у групі — посилання на бота
+  if (ctx.chat.type !== 'private') {
+    return ctx.reply('📱 Застосунок відкривається в особистому чаті з ботом 👇', {
+      reply_markup: new InlineKeyboard().url('📱 Відкрити бота', `https://t.me/${ctx.me.username}?start=app`),
+    });
+  }
+  await ctx.reply('📱 <b>Футбол у застосунку</b>\nМатчі й live, таблиці, бомбардири і твій профіль прогнозиста — в одному місці', {
+    parse_mode: 'HTML',
+    reply_markup: new InlineKeyboard().webApp('📱 Відкрити застосунок', url),
+  });
+  return true;
+}
+
+bot.command('app', sendApp);
 
 // 💾 Резервна копія даних зараз (щодня о 04:00 вона приходить сама)
 bot.command('backup', async (ctx) => {
@@ -1598,6 +1619,7 @@ await safely('меню команд', () => bot.api.setMyCommands([
   { command: 'today', description: '☀️ Матчі на сьогодні' },
   { command: 'player', description: '👤 Картка гравця: /player Мбаппе' },
   { command: 'channel', description: '📣 Свій канал з автопостами' },
+  { command: 'app', description: '📱 Застосунок: матчі, таблиці, мій профіль' },
   { command: 'donate', description: '⭐ Підтримати бота' },
   { command: 'help', description: '❓ Допомога' },
 ]));
@@ -1661,6 +1683,14 @@ getAllTeams()
 
 startNotifier(bot);
 startBackup(bot);
+
+// 📱 Mini App: вебсервер і кнопка «📱 Застосунок» біля поля вводу в особистих чатах
+startWebApp();
+if (webAppUrl()) {
+  safely('кнопка застосунку', () =>
+    bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: '📱 Застосунок', web_app: { url: webAppUrl() } } })
+  );
+}
 startTracker(bot);
 startDigest(bot);
 newsApi = startNews(bot);

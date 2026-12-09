@@ -14,6 +14,7 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const startedAt = Date.now();
+const ADS_MIN = 1000; // поріг Telegram для доходу від реклами в каналі
 
 // Звичайні речі, через які турбувати не варто
 const IGNORE = [
@@ -131,7 +132,9 @@ export async function statsText(bot) {
   const channelLines = await Promise.all(
     getChannels().map(async (c) => {
       const count = await bot.api.getChatMemberCount(c.id).catch(() => null);
-      return `   «${escape(c.title)}» — ${count ?? '?'} підписн.`;
+      // Дохід від реклами Telegram вмикає в каналах з 1000+ підписників (Статистика → Монетизація)
+      const ads = count === null ? '' : count >= ADS_MIN ? ' · 💰 можна вмикати монетизацію' : ` · 💰 до реклами ще ${ADS_MIN - count}`;
+      return `   «${escape(c.title)}» — ${count ?? '?'} підписн.${ads}`;
     })
   );
 

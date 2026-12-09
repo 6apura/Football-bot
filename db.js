@@ -199,6 +199,25 @@ export function markWeeklySent(chatId, week) {
   save();
 }
 
+// ---------- 📱 Профіль для Mini App ----------
+
+// Очки прогнозів у всіх чатах разом, цього тижня, відкриті прогнози та улюблені команди
+export function userProfile(userId) {
+  const total = { points: 0, exact: 0, outcome: 0, played: 0 };
+  const chats = [];
+  for (const [chatId, rows] of Object.entries(db.points)) {
+    const row = rows[userId];
+    if (!row) continue;
+    for (const key of Object.keys(total)) total[key] += row[key];
+    const place = Object.values(rows).sort(byPoints).indexOf(row) + 1;
+    chats.push({ group: Number(chatId) < 0, points: row.points, place, players: Object.keys(rows).length });
+  }
+  let week = 0;
+  for (const w of Object.values(db.weekly)) week += w.weeks[weekOf()]?.[userId]?.points || 0;
+  const open = Object.values(db.predictions).flatMap((byUser) => Object.values(byUser)).filter((p) => p.userId === userId).length;
+  return { ...total, week, open, chats, favorites: db.favorites[userId] || [] };
+}
+
 // ---------- ⭐ Донати ----------
 
 export function addDonation(userId, stars, charge) {
