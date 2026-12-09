@@ -23,6 +23,15 @@ export const LEAGUES = {
 
 const isSdb = (code) => sdb.isSportsDbCode(code);
 
+// TheSportsDB має чергу запитів і ліміт (інколи чекає по хвилині). Щоб через нього не
+// запізнювались сповіщення з топ-ліг: чекаємо щонайбільше 5 с, далі беремо вже завантажене,
+// а свіже довантажиться у фоні до наступної перевірки
+async function sdbQuick(fn, peek, ms = 5000) {
+  const fresh = sdbOrEmpty(fn);
+  const result = await Promise.race([fresh, sleep(ms).then(() => null)]);
+  return result ?? peek();
+}
+
 // Якщо друге джерело тимчасово недоступне — показуємо решту, а не помилку
 async function sdbOrEmpty(fn) {
   try {
@@ -58,6 +67,7 @@ async function request(path, cacheTime = CACHE_TIME, retry = true) {
 
   const response = await fetch(API_URL + path, {
     headers: { 'X-Auth-Token': process.env.FOOTBALL_API_KEY },
+    signal: AbortSignal.timeout(20000), // завислий запит не блокуватиме сповіщення
   });
 
   if (response.status === 429) {
@@ -181,7 +191,7 @@ export async function getLiveMatches() {
     console.error('Live з API-Football недоступний:', error.message);
     const [data, other] = await Promise.all([
       request('/matches?status=IN_PLAY,PAUSED', 30 * 1000),
-      sdbOrEmpty(sdb.getLiveMatches),
+      sdbQuick(sdb.getLiveMatches, sdb.peekLiveMatches),
     ]);
     return { matches: [...linkMatches(data.matches), ...other], realtime: false };
   }
@@ -394,7 +404,7 @@ async function fdTeamMatches(teamId) {
 export async function getMatchesAround() {
   const [data, other] = await Promise.all([
     request(`/matches?dateFrom=${dateAfterDays(-1)}&dateTo=${dateAfterDays(1)}`, 50 * 1000),
-    sdbOrEmpty(sdb.getMatchesAround),
+    sdbQuick(sdb.getMatchesAround, sdb.peekMatchesAround),
   ]);
   return [...linkMatches(data.matches), ...other];
 }

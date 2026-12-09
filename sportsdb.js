@@ -49,14 +49,15 @@ function request(urlPath) {
     if (wait > 0) await sleep(wait);
     lastRequest = Date.now();
 
-    let response = await fetch(API_URL + urlPath);
+    // Тайм-аут: завислий запит інакше заблокував би всю чергу назавжди
+    let response = await fetch(API_URL + urlPath, { signal: AbortSignal.timeout(20000) });
     if (response.status === 429) {
       const retry = Number(response.headers.get('Retry-After')) || 60;
       // Це не помилка — звичайне очікування, тому console.log (а не warn: Railway фарбує його червоним)
       console.log(`⏳ TheSportsDB просить зачекати ${retry} с (ліміт безкоштовного ключа) — чекаю`);
       await sleep((retry + 1) * 1000);
       lastRequest = Date.now();
-      response = await fetch(API_URL + urlPath);
+      response = await fetch(API_URL + urlPath, { signal: AbortSignal.timeout(20000) });
     }
     if (!response.ok) throw new Error(`Помилка API TheSportsDB: ${response.status}`);
     return response.json();
@@ -537,6 +538,10 @@ export async function getLiveMatches() {
 export async function getMatchesAround() {
   return (await getAllMatches()).filter((m) => inDays(m, -1.5, 1.5));
 }
+
+// Те саме з уже завантаженого — без очікування (для сповіщень, коли TheSportsDB повільний)
+export const peekMatchesAround = () => lastMatches.filter((m) => inDays(m, -1.5, 1.5));
+export const peekLiveMatches = () => lastMatches.filter(isLive);
 
 // wait = false — не чекати завантаження (для команд з football-data)
 export async function getTeamMatches(teamId, { wait = true } = {}) {

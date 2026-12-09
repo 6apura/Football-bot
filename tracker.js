@@ -16,7 +16,7 @@ import { InlineKeyboard, InputFile, InputMediaBuilder } from 'grammy';
 import { DATA_DIR } from './db.js';
 import { withChat } from './settings.js';
 import { renderMatchCard } from './cards.js';
-import { findFixture, getLiveFixtures, getFixtureById, budgetLeft } from './lineups.js';
+import { findFixture, recentLiveFixtures, getFixtureById, budgetLeft } from './lineups.js';
 
 const MINUTE = 60 * 1000;
 const UPDATE_EVERY = 2 * MINUTE; // як часто оновлювати картку
@@ -147,13 +147,9 @@ export function startTracker(bot) {
     running = true;
     lastRun = Date.now();
     try {
-      let live;
-      try {
-        live = await getLiveFixtures(); // один запит на всі трансляції
-      } catch (error) {
-        console.error('Трансляції: немає live-даних:', error.message);
-        return;
-      }
+      // Спільні live-дані зі сповіщеннями й каналом: один запит на всіх, а не кожному свій
+      const live = await recentLiveFixtures({ every: UPDATE_EVERY, reserve: RESERVE });
+      if (!live) return; // свіжих даних немає (ліміт чи збій) — спробуємо наступного разу
       for (const [key, t] of trackers) {
         try {
           let fixture = live.find((f) => f.fixture.id === t.fixtureId);

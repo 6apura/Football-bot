@@ -92,13 +92,22 @@ if (!process.env.BOT_TOKEN || !process.env.FOOTBALL_API_KEY) {
   process.exit(1);
 }
 
-const bot = new Bot(process.env.BOT_TOKEN);
+// Запит до Telegram, що завис, обриваємо за 60 с (за замовчуванням — 500 с: одне завислe
+// надсилання фото зупинило б розсилку голів на 8 хвилин). Long polling чекає 30 с — вкладається
+const bot = new Bot(process.env.BOT_TOKEN, { client: { timeoutSeconds: 60 } });
 
 // Кожне оновлення обробляємо в часовому поясі цього чату (див. settings.js).
 // В inline-режимі чату немає — беремо налаштування особистого чату користувача
 // Повідомлення обробляються паралельно (див. запуск унизу), але в межах одного чату — по черзі,
 // щоб відповіді не перемішались. Повільний запит в одному чаті не гальмує інші
-bot.use(sequentialize((ctx) => (ctx.chat?.id ?? ctx.from?.id)?.toString()));
+// У групах черга окрема для кожного учасника: повільний запит одного не затримує інших
+bot.use(
+  sequentialize((ctx) => {
+    const chatId = ctx.chat?.id ?? ctx.from?.id;
+    if (chatId === undefined) return undefined;
+    return ctx.chat && ctx.chat.type !== 'private' && ctx.from ? `${chatId}:${ctx.from.id}` : String(chatId);
+  })
+);
 
 bot.use((ctx, next) => withChat(ctx.chat?.id ?? ctx.from?.id, next));
 
@@ -920,7 +929,11 @@ async function savePrediction(ctx, match, text) {
 bot.callbackQuery(/^qp:(\d+):(\d{1,2}):(\d{1,2})$/, async (ctx) => {
   const [, id, home, away] = ctx.match.map(Number);
   try {
-    const match = await getMatch(id);
+    // Telegram чекає відповіді на натискання ~15 с — довше не чекаємо даних матчу
+    const match = await Promise.race([getMatch(id), new Promise((resolve) => setTimeout(() => resolve(null), 8000))]);
+    if (!match) {
+      return ctx.answerCallbackQuery({ text: '⏳ Дані матчу вантажаться довше звичайного — натисни ще раз за хвилину', show_alert: true });
+    }
     if (Date.parse(match.utcDate) <= Date.now()) {
       return ctx.answerCallbackQuery({ text: '⏱ Матч уже почався — прогнози закрито', show_alert: true });
     }
@@ -1092,7 +1105,7 @@ const waiting = new Map();
 const waitKey = (ctx) => `${ctx.chat.id}:${ctx.from.id}`;
 
 function setWaiting(ctx, value) {
-  waiting.set(waitKey(ctx), value);
+  waiting.set(waitKey(ctx), { ...value, time: Date.now() });
 }
 
 // Швидкий вибір під підказкою: спершу ⭐ мої команди, далі популярні клуби
@@ -1536,7 +1549,9 @@ bot.on('message:text', async (ctx) => {
     return;
   }
 
-  const state = waiting.get(waitKey(ctx));
+  // Кнопку натиснули давно (понад 15 хв) — вже не чекаємо відповіді
+  const saved = waiting.get(waitKey(ctx));
+  const state = saved && Date.now() - saved.time < 15 * 60 * 1000 ? saved : null;
   waiting.delete(waitKey(ctx));
 
   if (state?.mode === 'predict') return savePrediction(ctx, state.match, text);

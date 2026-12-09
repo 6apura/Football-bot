@@ -37,6 +37,7 @@ async function request(path, cacheTime) {
 
   const response = await fetch(API_URL + path, {
     headers: { 'x-apisports-key': process.env.API_FOOTBALL_KEY },
+    signal: AbortSignal.timeout(20000), // завислий запит не блокуватиме сповіщення
   });
   if (!response.ok) throw new Error(`Помилка API складів: ${response.status}`);
 
