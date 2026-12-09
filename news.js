@@ -15,7 +15,7 @@
 import { InputFile, InputMediaBuilder, InlineKeyboard } from 'grammy';
 import { getMatchesAround, getMatchdayMatches, getStandings, LEAGUES } from './football.js';
 import { getMatchEvents, budgetLeft, recentLiveFixtures, matchForFixture, getFixtureById } from './lineups.js';
-import { renderDigestCard, renderMatchCard, renderStandingsCard, renderNewsCard, renderHotCard, renderUkrainiansCard, renderDaySummaryCard } from './cards.js';
+import { renderDigestCard, renderMatchCard, renderStandingsCard, renderHotCard, renderUkrainiansCard, renderDaySummaryCard } from './cards.js';
 import { collectDay, weekKey, weekSummary } from './ukrainians.js';
 import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
@@ -125,6 +125,11 @@ const decode = (s) =>
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&nbsp;/g, ' ')
+    .replace(/&laquo;/g, '«')
+    .replace(/&raquo;/g, '»')
+    .replace(/&[mn]dash;/g, '—')
+    .replace(/&hellip;/g, '…')
+    .replace(/&[rl]squo;|&#8217;/g, '’')
     .replace(/&amp;/g, '&')
     .trim();
 
@@ -135,6 +140,8 @@ export function parseRss(xml, source = '') {
     link: tag(item, 'link'),
     time: parseDate(tag(item, 'pubDate')),
     description: tag(item, 'description').replace(/<[^>]+>/g, ''),
+    // Фото з RSS (football.ua дає мініатюру — беремо більший розмір)
+    image: (item.match(/<enclosure[^>]+url=["']([^"']+)/) || [])[1]?.replace(/\/\d+x\d+\//, '/570x380/') || null,
     source,
   }));
 }
@@ -192,8 +199,8 @@ function remember(state, items) {
   state.seenTitles = [...items.map((n) => n.title), ...(state.seenTitles || [])].slice(0, 150);
 }
 
-// Обираємо 5 новин: свіжі (до 6 год), без ставок, ще не опубліковані; про українців — першими
-export function pickNews(items, state = {}, now = Date.now()) {
+// Обираємо новини: свіжі (до 6 год), без ставок, ще не опубліковані; про українців — першими
+export function pickNews(items, state = {}, now = Date.now(), limit = NEWS_PER_POST) {
   const score = (n) => (UA_NEWS.test(n.title) ? 3 : 0) + (BIG_NEWS.test(n.title) ? 1 : 0);
   const picked = [];
   const candidates = items
@@ -201,7 +208,7 @@ export function pickNews(items, state = {}, now = Date.now()) {
     .map((n) => ({ ...n, ukrainian: UA_NEWS.test(n.title), score: score(n) }))
     .sort((a, b) => b.score - a.score || b.time - a.time);
   for (const n of candidates) {
-    if (picked.length >= NEWS_PER_POST) break;
+    if (picked.length >= limit) break;
     if (!picked.some((p) => similarTitles(p.title, n.title))) picked.push(n); // та сама новина з іншого сайту
   }
   return picked;
@@ -250,16 +257,102 @@ export function hotInfo(item) {
   return score >= 3 ? { tag: type[0], score, star, ukrainian } : null;
 }
 
-// Чи є у статті фото для прев'ю (og:image). Нічого не завантажуємо — лише перевіряємо
-async function articleImage(url) {
+// Зі сторінки статті: фото (og:image), короткий опис і перші абзаци тексту
+async function articleMeta(url) {
   try {
     const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (football-news-bot)' }, signal: AbortSignal.timeout(10000) });
-    if (!response.ok) return null;
-    const html = await response.text();
-    return html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)/i)?.[1] || null;
+    if (!response.ok) return {};
+    return parseArticle(await response.text(), url);
   } catch {
-    return null;
+    return {};
   }
+}
+
+export function parseArticle(html, url = '') {
+  const meta = (name) =>
+    html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${name}["'][^>]+content=["']([^"']+)`, 'i'))?.[1] ||
+    html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${name}["']`, 'i'))?.[1];
+  let image = meta('og:image') ? decode(meta('og:image')) : null;
+  if (image && url && !/^https?:/.test(image)) image = new URL(image, url).href;
+  // Абзаци статті: лише з тіла статті (якщо знайшли), без меню, шаблонів, підписів і реклами
+  const bodyAt = html.search(/class=["'][^"']*(article-text|news-v-text|article-body|article__text|post-content)/i);
+  const body = bodyAt >= 0 ? html.slice(bodyAt, bodyAt + 30000) : html;
+  const clean = (s) => decode(s.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+  const paragraphs = [...body.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+    // Абзац, що майже весь — посилання, це «Читайте також», а не текст статті
+    .filter(([, p]) => clean([...p.matchAll(/<a[^>]*>([\s\S]*?)<\/a>/gi)].map((a) => a[1]).join(' ')).length < clean(p).length * 0.5)
+    .map(([, p]) => clean(p))
+    .filter((p) => p.length > 60 && !/^\d{1,2} \S+ \d{4}/.test(p))
+    .filter((p) => !/\$\{|\{\{|cookie|підпис|реклам|©|Читайте також|Telegram|ставк|Авторизуйтесь|знайшли помилку|LIVE/i.test(p));
+  return { image, description: decode(meta('og:description') || ''), paragraphs };
+}
+
+// Перші речення до ~limit символів, не обриваючи на півслові
+function firstSentences(text, limit) {
+  const sentences = String(text).match(/[^.!?…]+[.!?…]+["»”]?\s*|[^.!?…]+$/g) || [];
+  let out = '';
+  for (const s of sentences) {
+    if ((out + s).length > limit) break;
+    out += s;
+  }
+  return (out || String(text).slice(0, limit - 1) + '…').trim();
+}
+
+// Емодзі до заголовка — за змістом новини
+const HOT_EMOJI = { ТРАВМА: '🚑', КОНТРАКТ: '📝', ТРАНСФЕР: '✍️', НАГОРОДА: '🏆', ТРЕНЕР: '👔', ДИСКВАЛІФІКАЦІЯ: '🟥', РЕКОРД: '📈', "КАР'ЄРА": '👋' };
+function headlineEmoji(item, hot) {
+  if (hot) return HOT_EMOJI[hot.tag] || '🔥';
+  if (/забив|гол\b|голом|дубль|хет-трик|\d+:\d+/i.test(item.title)) return '⚽';
+  if (/переміг|перемог|розгром|обігра/i.test(item.title)) return '💪';
+  if (/травм/i.test(item.title)) return '🚑';
+  if (/трансфер|перейш|оренд/i.test(item.title)) return '✍️';
+  return UA_NEWS.test(item.title) ? '🇺🇦' : '⚡';
+}
+
+// Пост у стилі новинного каналу: жирний заголовок, 2–3 речення, цитата, «читати далі», підпис.
+// Telegram дозволяє до 1024 символів у підписі до фото — рахуємо видимий текст
+export function storyCaption(item, { hot = null, paragraphs = [], description = '', signature = '' } = {}) {
+  // Майже дослівний повтор: схожі слова і схожа довжина (суть статті завжди «про те саме», що й заголовок)
+  const nearDup = (a, b) => similarTitles(a, b) && Math.min(a.length, b.length) / Math.max(a.length, b.length) > 0.6;
+  const repeatsTitle = (t) => nearDup(t, item.title);
+  const title = `${hot ? '🔥 ' : ''}<b>${escape(item.title)}</b> ${headlineEmoji(item, hot)}`;
+  // Суть: найдовший з описів (RSS чи сторінки), або перший абзац статті
+  const lead = [item.description, description, paragraphs[0]]
+    .map((t) => String(t || '').trim())
+    .filter((t) => t.length > 20 && !repeatsTitle(t))
+    .sort((a, b) => b.length - a.length)[0] || '';
+  // Цитата: абзац із прямою мовою «…», якщо він не той самий, що й суть
+  const isQuote = (p) =>
+    /^\s*["«„“—–-]/.test(p) ||
+    /«[^»]{40,}»/.test(p) ||
+    /["»”],?\s*[—–-]\s*(сказав|заявив|зазначив|додав|розповів|наголосив|підсумував|відзначив|поділився|пояснив)/i.test(p);
+  const quote = paragraphs.find((p) => isQuote(p) && !lead.includes(p.slice(0, 40)));
+  const tail =
+    `\n\n➡️ <a href="${escape(item.link)}">ЧИТАТИ ДАЛІ</a>\n` +
+    `<i>Фото й джерело: ${escape(item.source || new URL(item.link).hostname)}</i>` +
+    (signature ? `\n\n${signature}` : '');
+  const visible = (s) => s.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot);/g, '_').length;
+  let budget = 1000 - visible(title) - visible(tail);
+  let body = '';
+  if (lead) {
+    // Суть + наступні абзаци статті, поки не набереться 2–3 речення (~450 символів)
+    let text = firstSentences(lead, Math.min(450, budget - 10));
+    for (const p of paragraphs) {
+      if (text.length > 280 || isQuote(p) || text.includes(p.slice(0, 40)) || repeatsTitle(p) || nearDup(p, text)) continue;
+      const more = firstSentences(p, Math.min(450, budget - 10) - text.length - 2);
+      if (more.length > 30 && !more.endsWith('…')) text += `\n\n${more}`;
+    }
+    body += `\n\n${escape(text)}`;
+    budget -= text.length + 2;
+  }
+  if (quote && budget > 120) {
+    let text = firstSentences(quote, Math.min(350, budget - 10));
+    // Обрізали пряму мову — закриваємо лапки
+    if (/^\s*"/.test(text) && (text.match(/"/g) || []).length % 2) text += '"';
+    if ((text.match(/«/g) || []).length > (text.match(/»/g) || []).length) text += '»';
+    body += `\n\n<blockquote>${escape(text)}</blockquote>`;
+  }
+  return title + body + tail;
 }
 
 // Фото гравця з TheSportsDB (не чекаємо довше 20 с — без фото теж гарно)
@@ -268,21 +361,6 @@ async function playerPhoto(latin) {
   const found = await Promise.race([findPlayer(latin), new Promise((r) => setTimeout(() => r(null), 20000))]).catch(() => null);
   const p = found?.player;
   return p?.strCutout || p?.strRender || null;
-}
-
-// Підпис до картки новин: заголовки-посилання. Telegram дозволяє до 1024 символів
-function newsCaption(items) {
-  let budget = 1024 - 60;
-  const lines = [];
-  items.forEach((n, i) => {
-    let title = n.title;
-    const prefix = `${i + 1}. ${n.ukrainian ? '🇺🇦 ' : ''}`;
-    if (prefix.length + title.length > budget) title = title.slice(0, Math.max(10, budget - prefix.length - 1)) + '…';
-    budget -= prefix.length + title.length + 1;
-    lines.push(`${prefix}<a href="${escape(n.link)}">${escape(title)}</a>`);
-  });
-  const sources = [...new Set(items.map((n) => n.source))].join(', ');
-  return `📰 <b>Новини футболу</b>\n\n${lines.join('\n')}\n\n<i>Джерела: ${sources}</i> · #новини`;
 }
 
 // ---------- Що вважаємо топ-матчем ----------
@@ -466,18 +544,82 @@ export function startNews(bot) {
     return true;
   }
 
-  // 📰 Добірка новин
+  // Підпис каналу внизу поста: @username або назва
+  const signature = (channel) =>
+    channel.username ? `<a href="https://t.me/${channel.username}">@${channel.username}</a> ⚽` : `⚽ <b>${escape(channel.title || 'Третій тайм')}</b>`;
+
+  // Фото зі статті: спершу даємо Telegram посилання; не вийшло (формат, розмір) — завантажуємо самі
+  async function sendStoryPhoto(chatId, image, caption) {
+    try {
+      return await bot.api.sendPhoto(chatId, image, { caption, parse_mode: 'HTML' });
+    } catch (error) {
+      if (!/wrong|failed to get|HTTP URL|IMAGE_PROCESS|PHOTO_INVALID|web page/i.test(error.description || '')) throw error;
+      const response = await fetch(image, { headers: { 'User-Agent': 'Mozilla/5.0 (football-news-bot)' }, signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw error;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return await bot.api.sendPhoto(chatId, new InputFile(bytes, 'photo.jpg'), { caption, parse_mode: 'HTML' });
+    }
+  }
+
+  // 📰 Одна новина — один пост: фото статті, заголовок, суть, цитата, «читати далі», підпис.
+  // Фото немає — наша картка (для гарячих) або велике прев'ю посилання
+  async function postStory(item, { hot = null, meta = null } = {}, channels = getChannels()) {
+    meta ??= await articleMeta(item.link);
+    let photo = meta.image || item.image || null;
+    let card = null;
+    for (const channel of channels) {
+      const caption = storyCaption(item, { hot, ...meta, signature: signature(channel) });
+      try {
+        if (photo) {
+          try {
+            const message = await sendStoryPhoto(channel.id, photo, caption);
+            photo = message.photo.at(-1).file_id; // далі — без повторного завантаження
+            continue;
+          } catch (error) {
+            if (error.error_code === 403 || /chat not found|not enough rights|kicked/i.test(error.description || '')) throw error;
+            console.error('Фото статті не вийшло:', error.description || error.message);
+            photo = null;
+          }
+        }
+        if (hot) {
+          card ??= await renderHotCard({
+            title: item.title,
+            description: item.description,
+            tag: hot.tag,
+            time: new Date(item.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }),
+            source: item.source,
+            photoUrl: await playerPhoto(hot.star),
+          });
+          const message = await bot.api.sendPhoto(channel.id, typeof card === 'string' ? card : new InputFile(card, 'hot.png'), { caption, parse_mode: 'HTML' });
+          card = message.photo.at(-1).file_id;
+        } else {
+          await bot.api.sendMessage(channel.id, caption, {
+            parse_mode: 'HTML',
+            link_preview_options: { url: item.link, prefer_large_media: true, show_above_text: true },
+          });
+        }
+      } catch (error) {
+        handleError(channel, error);
+      }
+    }
+  }
+
+  // 📰 Новина години: найважливіша свіжа, бажано з фото
   async function postNews(state, channels) {
-    const picked = pickNews(await fetchNews(), state);
-    if (picked.length < 2) return false; // мало нового — краще пропустити
-    const png = await renderNewsCard({
-      items: picked.map((n) => ({ title: n.title, ukrainian: n.ukrainian, source: n.source, time: new Date(n.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }) })),
-      source: [...new Set(picked.map((n) => n.source))].join(' · '),
-      dateLabel: new Date().toLocaleDateString('uk-UA', { timeZone: TZ, day: 'numeric', month: 'long' }),
-    });
-    remember(state, picked);
+    const candidates = pickNews(await fetchNews(), state, Date.now(), 4);
+    if (!candidates.length) return false;
+    let chosen = null;
+    for (const item of candidates) {
+      const meta = await articleMeta(item.link);
+      if (meta.image || item.image) {
+        chosen = { item, meta };
+        break;
+      }
+      chosen ??= { item, meta };
+    }
+    remember(state, [chosen.item]);
     save();
-    await postPhoto(png, newsCaption(picked), channels);
+    await postStory(chosen.item, { meta: chosen.meta }, channels);
     return true;
   }
 
@@ -490,34 +632,9 @@ export function startNews(bot) {
       .filter((n) => n.hot)
       .sort((a, b) => b.hot.score - a.hot.score || b.time - a.time)[0];
     if (!best) return false;
-
-    remember(state, [best]); // і в добірку вже не потрапить (з жодного сайту)
+    remember(state, [best]); // і в новини години вже не потрапить (з жодного сайту)
     save();
-    const tags = ['#гаряче', best.hot.ukrainian ? '#українці' : null, best.hot.tag === 'ТРАНСФЕР' ? '#трансфери' : null].filter(Boolean);
-    const keyboard = buttons(best.hot.star ? [['👤 Картка гравця', `player_${best.hot.star.replace(/[^A-Za-z]+/g, '_')}`]] : []);
-    const body =
-      (best.description ? `${escape(best.description.slice(0, 600))}\n\n` : '') +
-      `<a href="${escape(best.link)}">Читати на ${best.source}</a> · ${tags.join(' ')}`;
-
-    // Є фото в статті — публікуємо з великим прев'ю посилання: Telegram сам покаже фото
-    // статті над текстом разом із назвою сайту (фото лишається за першоджерелом)
-    if (await articleImage(best.link)) {
-      const text = `🔥 <b>ГАРЯЧЕ · ${best.hot.tag}</b>\n\n<b>${escape(best.title)}</b>\n\n${body}`;
-      await postText(text, { url: best.link, prefer_large_media: true, show_above_text: true }, channels, keyboard);
-      return true;
-    }
-
-    // Фото в статті немає — наша картка з фото гравця
-    const time = new Date(best.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
-    const png = await renderHotCard({
-      title: best.title,
-      description: best.description,
-      tag: best.hot.tag,
-      time,
-      source: best.source,
-      photoUrl: await playerPhoto(best.hot.star),
-    });
-    await postPhoto(png, `🔥 <b>${escape(best.title)}</b>\n\n${body}`, channels, keyboard);
+    await postStory(best, { hot: best.hot }, channels);
     return true;
   }
 
@@ -883,6 +1000,8 @@ export function startNews(bot) {
     postUkrainians,
     postDaySummary,
     fastCheck, // для тестів
+    postNews,
+    postHot,
     async postNow(channels) {
       const state = newsState();
       const results = [];

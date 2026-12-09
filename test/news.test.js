@@ -77,3 +77,28 @@ test('Гарячі новини: лише події з українцями ч�
   assert.equal(hot('Субіменді повернувся до тренувань Арсенала після травми'), null, 'не зірка й не українець');
   assert.equal(hot('Мбаппе травмувався: варіанти ставок на матч'), null, 'ставки');
 });
+
+test('Пост-новина: заголовок, суть без сміття, цитата окремо, «читати далі» і підпис', async () => {
+  const { parseArticle, storyCaption } = await import('../news.js');
+  const html = `<meta property="og:image" content="/i/news/570x380/1.jpg" />
+    <p>Залишилось \${ModComment.MaxLength} символів, бо це шаблон коментарів сайту</p>
+    <div class="article-text">
+      <p>Ярмолюк провів повний матч і допоміг Брентфорду здобути перемогу над Челсі з рахунком 2:1.</p>
+      <p><a href="/x">07 грудня 2026 Інша новина, яку сайт вставив посилання всередину статті</a></p>
+      <p>"Це був важкий матч, але ми показали характер і заслужено забрали три очки сьогодні.</p>
+    </div>`;
+  const meta = parseArticle(html, 'https://football.ua/a.html');
+  assert.equal(meta.image, 'https://football.ua/i/news/570x380/1.jpg');
+  assert.equal(meta.paragraphs.length, 2); // без шаблону і без «читайте також»
+  const caption = storyCaption(
+    { title: 'Ярмолюк допоміг Брентфорду обіграти Челсі', link: 'https://football.ua/a.html', source: 'football.ua', description: '' },
+    { ...meta, signature: '⚽ <b>Третій тайм</b>' }
+  );
+  assert.match(caption, /^<b>Ярмолюк допоміг Брентфорду обіграти Челсі<\/b> 💪/);
+  assert.match(caption, /провів повний матч/);
+  assert.match(caption, /<blockquote>"Це був важкий матч.*"<\/blockquote>/);
+  assert.match(caption, /ЧИТАТИ ДАЛІ<\/a>/);
+  assert.match(caption, /⚽ <b>Третій тайм<\/b>$/);
+  assert.doesNotMatch(caption, /ModComment|Інша новина/);
+  assert.ok(caption.replace(/<[^>]+>/g, '').length <= 1024);
+});
