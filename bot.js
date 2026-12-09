@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { Bot, InlineKeyboard, InputFile, InputMediaBuilder, Keyboard } from 'grammy';
+import { Bot, GrammyError, HttpError, InlineKeyboard, InputFile, InputMediaBuilder, Keyboard } from 'grammy';
 import { run, sequentialize } from '@grammyjs/runner';
 import {
   LEAGUES,
@@ -78,6 +78,8 @@ import {
   weeklyDue,
   markWeeklySent,
   addDonation,
+  getMeta,
+  setMeta,
 } from './db.js';
 import { startAlerts, notifyStarted, statsText, isOwner, ownerId, startBackup, sendBackup } from './owner.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
@@ -96,6 +98,23 @@ if (!process.env.BOT_TOKEN || !process.env.FOOTBALL_API_KEY) {
 // Запит до Telegram, що завис, обриваємо за 60 с (за замовчуванням — 500 с: одне завислe
 // надсилання фото зупинило б розсилку голів на 8 хвилин). Long polling чекає 30 с — вкладається
 const bot = new Bot(process.env.BOT_TOKEN, { client: { timeoutSeconds: 60 } });
+
+// Автоповтор запитів до Telegram: мережа на мить обірвалась — пробуємо ще раз через 3 с;
+// Telegram просить зачекати (429, ліміт частоти) — чекаємо, скільки сказано (до 30 с), і повторюємо.
+// getUpdates не чіпаємо — runner повторює його сам
+bot.api.config.use(async (prev, method, payload, signal) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prev(method, payload, signal);
+    } catch (error) {
+      if (method === 'getUpdates' || attempt >= 3 || signal?.aborted) throw error;
+      const network = error instanceof HttpError;
+      const retryAfter = error instanceof GrammyError && error.error_code === 429 ? error.parameters?.retry_after : null;
+      if (!network && !(retryAfter && retryAfter <= 30)) throw error;
+      await new Promise((r) => setTimeout(r, network ? 3000 : (retryAfter + 1) * 1000));
+    }
+  }
+});
 
 // Кожне оновлення обробляємо в часовому поясі цього чату (див. settings.js).
 // В inline-режимі чату немає — беремо налаштування особистого чату користувача
@@ -1595,16 +1614,22 @@ bot.catch((err) => {
 
 // Службові налаштування профілю не важливі для роботи: якщо Telegram відмовив
 // (наприклад, 429 — опис бота можна міняти лише кілька разів на добу), просто пишемо в лог
-async function safely(what, call) {
+// Профіль бота (меню команд, описи, кнопка) надсилаємо лише коли він змінився: Telegram суворо
+// обмежує частоту цих викликів, а деплоїв буває багато. value — що саме надсилаємо
+async function safely(what, call, value) {
+  const key = `profile:${what}`;
+  const hash = value === undefined ? null : JSON.stringify(value);
+  if (hash && getMeta(key) === hash) return;
   try {
     await call();
+    if (hash) setMeta(key, hash);
   } catch (error) {
     console.error(`Не вдалося оновити ${what}:`, error.message);
   }
 }
 
 // Підказки команд у меню Telegram (кнопка «Меню» біля поля вводу)
-await safely('меню команд', () => bot.api.setMyCommands([
+const COMMANDS = [
   { command: 'start', description: '🏠 Головне меню' },
   { command: 'live', description: '🔴 Матчі, які йдуть зараз' },
   { command: 'team', description: '🛡 Картка команди' },
@@ -1622,13 +1647,12 @@ await safely('меню команд', () => bot.api.setMyCommands([
   { command: 'app', description: '📱 Застосунок: матчі, таблиці, мій профіль' },
   { command: 'donate', description: '⭐ Підтримати бота' },
   { command: 'help', description: '❓ Допомога' },
-]));
+];
+const SHORT_DESCRIPTION =
 
 // Опис бота: його видно в профілі та до першого натискання /start
-await safely('короткий опис', () => bot.api.setMyShortDescription(
-  '⚽ Таблиці, live-рахунки, склади, сповіщення про голи і гра «Вгадай рахунок» по топ-лігах Європи та УПЛ'
-));
-await safely('опис', () => bot.api.setMyDescription(
+  '⚽ Таблиці, live-рахунки, склади, сповіщення про голи і гра «Вгадай рахунок» по топ-лігах Європи та УПЛ';
+const DESCRIPTION =
   '⚽ Футбольна статистика в Telegram\n\n' +
     '📊 Таблиці, 👟 бомбардири, 📅 розклад\n' +
     '🔴 Live-рахунки і ⚽ деталі матчів\n' +
@@ -1637,8 +1661,12 @@ await safely('опис', () => bot.api.setMyDescription(
     '⭐ Сповіщення про голи улюблених команд\n' +
     '🎯 Гра «Вгадай рахунок» з друзями\n\n' +
     '🏴 АПЛ · 🇪🇸 Ла Ліга · 🇩🇪 Бундесліга · 🇮🇹 Серія А · 🇫🇷 Ліга 1 · 🏆 Ліга чемпіонів · 🇺🇦 УПЛ\n\n' +
-    'Натисни «Почати» 👇'
-));
+    'Натисни «Почати» 👇';
+
+// Не чекаємо: бот починає відповідати одразу, профіль оновлюється паралельно
+safely('меню команд', () => bot.api.setMyCommands(COMMANDS), COMMANDS);
+safely('короткий опис', () => bot.api.setMyShortDescription(SHORT_DESCRIPTION), SHORT_DESCRIPTION);
+safely('опис', () => bot.api.setMyDescription(DESCRIPTION), DESCRIPTION);
 
 // Запуск через grammY runner: оновлення обробляються паралельно.
 // (Звичайний bot.start() обробляє їх строго по одному — і після деплою, поки бот
@@ -1688,7 +1716,8 @@ startBackup(bot);
 startWebApp();
 if (webAppUrl()) {
   safely('кнопка застосунку', () =>
-    bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: '📱 Застосунок', web_app: { url: webAppUrl() } } })
+    bot.api.setChatMenuButton({ menu_button: { type: 'web_app', text: '📱 Застосунок', web_app: { url: webAppUrl() } } }),
+    webAppUrl()
   );
 }
 startTracker(bot);
