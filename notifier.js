@@ -161,15 +161,21 @@ export function startNotifier(bot) {
     // (n.reminder — старий формат, коли нагадування було одне на всіх)
     const state = (chatId) => (n.chats[chatId] ??= n.reminder ? { reminder: true, lineup: n.lineup } : {});
 
+    // football-data (безкоштовний тариф) інколи віддає застарілу копію, де матч ще «не почався».
+    // Матч, який уже йшов, назад у «майбутні» не повертаємо — інакше рахунок скидався на 0:0
+    // і бот знову розсилав усі голи
+    if (isLive(m) || m.status === 'FINISHED') n.started = true;
+    const upcoming = isUpcoming(m) && !n.started;
+
     // Поки матч не почався, базовий рахунок 0:0 — тоді жоден гол не загубиться
-    if (isUpcoming(m)) n.score = '0:0';
+    if (upcoming) n.score = '0:0';
 
     // Склади беремо щонайбільше раз за перевірку (і лише коли комусь потрібні)
     let lineups = null;
     const getLineups = async () => (lineups ??= await tryLineups(m));
 
     // ⏰ Нагадування — кожному чату за стільки хвилин, скільки він обрав
-    if (isUpcoming(m)) {
+    if (upcoming) {
       for (const chatId of followers) {
         const s = settings.get(chatId);
         const st = state(chatId);
@@ -212,19 +218,24 @@ export function startNotifier(bot) {
       }
     }
 
-    // ⚽ Голи: порівнюємо рахунок з попереднім
-    if (isLive(m) || m.status === 'FINISHED') {
+    // ⚽ Голи: порівнюємо рахунок з попереднім (після фінального свистка — вже ні)
+    if ((isLive(m) || m.status === 'FINISHED') && !n.final) {
       const score = scoreOf(m);
       const source = realtime ? 'api' : 'fd';
       const goals = (s) => s.split(':').map(Number).reduce((a, b) => a + b, 0);
       // football-data запізнюється: якщо його рахунок "відстає" від уже показаного
       // з API-Football — це не скасований гол, а просто затримка. Чекаємо
       const lagging = source === 'fd' && n.scoreSource === 'api' && n.score && goals(score) < goals(n.score);
+      // Рахунок зменшився? Це або скасований гол, або застаріла копія даних.
+      // Віримо, лише якщо те саме прийшло двічі поспіль
+      const dropped = n.score !== undefined && !lagging && goals(score) < goals(n.score);
+      const unconfirmed = dropped && n.drop !== score;
+      n.drop = dropped ? score : undefined;
 
       if (n.score === undefined) {
         n.score = score; // бот щойно запустився посеред матчу — старі голи не розсилаємо
         n.scoreSource = source;
-      } else if (score !== n.score && !lagging) {
+      } else if (score !== n.score && !lagging && !unconfirmed) {
         const [prevHome, prevAway] = n.score.split(':').map(Number);
         const home = m.score.fullTime.home ?? 0;
         const away = m.score.fullTime.away ?? 0;
@@ -335,4 +346,5 @@ export function startNotifier(bot) {
   check();
   setInterval(check, MINUTE);
   console.log('🔔 Сповіщення увімкнено (перевірка щохвилини)');
+  return { check }; // для тестів
 }

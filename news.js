@@ -705,6 +705,12 @@ export function startNews(bot) {
         const newGoals = total(current) - total(known.score);
         // football-data «відстає» від уже показаного рахунку API-Football — це затримка, а не скасований гол
         if (newGoals < 0 && source === 'fd' && known.source === 'api') continue;
+        // Рахунок зменшився: скасований гол чи застаріла копія даних? Віримо, лише якщо двічі поспіль
+        if (newGoals < 0 && known.drop !== current) {
+          known.drop = current;
+          continue;
+        }
+        known.drop = undefined;
         known.score = current;
         known.source = source;
         known.time = now;
