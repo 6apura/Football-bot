@@ -306,7 +306,7 @@ export function trackChat(chatId, action) {
 }
 
 export function statsData() {
-  return { users: db.users, usage: db.usage, favorites: db.favorites, points: db.points, predictions: db.predictions, news: db.news };
+  return { users: db.users, usage: db.usage, favorites: db.favorites, points: db.points, predictions: db.predictions, news: db.news, weekly: db.weekly, donations: db.donations };
 }
 
 export function getOwner() {

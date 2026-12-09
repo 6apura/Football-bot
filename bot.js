@@ -83,7 +83,7 @@ import {
   backupSummary,
   replaceDb,
 } from './db.js';
-import { startAlerts, notifyStarted, statsText, isOwner, ownerId, startBackup, sendBackup } from './owner.js';
+import { startAlerts, notifyStarted, statsText, isOwner, ownerId, startBackup, sendBackup, startWeeklyReport, weeklyReportText } from './owner.js';
 import { withChat, TIMEZONES, REMIND_OPTIONS, DIGEST_OPTIONS, cityOf } from './settings.js';
 import { startNotifier, quickScoreKeyboard } from './notifier.js';
 import { startTracking, stopTracking, startTracker } from './tracker.js';
@@ -638,6 +638,17 @@ async function sendApp(ctx) {
 bot.command('app', sendApp);
 
 // 💾 Резервна копія даних зараз (щодня о 04:00 вона приходить сама)
+// 📊 Тижневий звіт: сам приходить щонеділі о 20:00, а /report — будь-коли (знімок для порівняння не змінює)
+bot.command('report', async (ctx) => {
+  if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');
+  try {
+    await ctx.reply(await weeklyReportText(bot), { parse_mode: 'HTML' });
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${escapeHtml(error.message)}`);
+  }
+});
+
 bot.command('backup', async (ctx) => {
   if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');
   try {
@@ -1862,6 +1873,7 @@ getAllTeams()
 
 startNotifier(bot);
 startBackup(bot);
+startWeeklyReport(bot);
 
 // 📱 Mini App: вебсервер і кнопка «📱 Застосунок» біля поля вводу в особистих чатах
 startWebApp({

@@ -7,7 +7,8 @@
 import fs from 'fs';
 import path from 'path';
 import { InputFile } from 'grammy';
-import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats, donationsTotal, getMeta, setMeta, DATA_DIR } from './db.js';
+import { getOwner, setOwnerIfMissing, getChannels, statsData, knownChats, donationsTotal, getMeta, setMeta, weekOf, DATA_DIR } from './db.js';
+import { getAllTeams } from './football.js';
 import { budgetLeft } from './lineups.js';
 
 const MINUTE = 60 * 1000;
@@ -202,6 +203,122 @@ export function startBackup(bot) {
       await sendBackup(bot);
     } catch (error) {
       console.error('Резервна копія не надіслалась:', error.description || error.message);
+    }
+  }, 10 * MINUTE).unref();
+}
+
+// ---------- 📊 Тижневий звіт власнику ----------
+// Щонеділі о 20:00 (за Прагою): люди, канали, прогнози, популярні команди й дії — і як змінилось
+// за тиждень. Попередній звіт («знімок») зберігаємо, щоб показати різницю
+
+const REPORT = { day: 0, hour: 20 }; // неділя, 20:00
+const REPORT_TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
+
+const sumWeek = (weekly, week) => {
+  const total = { played: 0, exact: 0, outcome: 0, points: 0, players: new Set() };
+  for (const w of Object.values(weekly || {})) {
+    for (const [userId, row] of Object.entries(w.weeks?.[week] || {})) {
+      total.played += row.played || 0;
+      total.exact += row.exact || 0;
+      total.outcome += row.outcome || 0;
+      total.players.add(userId);
+    }
+  }
+  return total;
+};
+
+// «48 (↑8)», «48 (↓3)», «48 (=)»; без попереднього значення — просто число
+export function trend(now, before) {
+  if (before === undefined || before === null) return String(now);
+  const diff = now - before;
+  return `${now} (${diff > 0 ? `↑${diff}` : diff < 0 ? `↓${-diff}` : '='})`;
+}
+
+// Чиста функція: дані бота → текст звіту і новий знімок для наступного тижня
+export function buildWeeklyReport(data, { now = Date.now(), prev = null, channels = [], teamName = (id) => `#${id}` } = {}) {
+  const people = Object.entries(data.users || {}).filter(([id]) => Number(id) > 0).map(([, u]) => u);
+  const groups = Object.keys(data.users || {}).filter((id) => Number(id) < 0).length;
+  const fresh = people.filter((u) => now - u.first < 7 * DAY).length;
+  const freshBefore = people.filter((u) => now - u.first >= 7 * DAY && now - u.first < 14 * DAY).length;
+  const active = people.filter((u) => now - u.last < 7 * DAY).length;
+
+  const thisWeek = sumWeek(data.weekly, weekOf(now));
+  const lastWeek = sumWeek(data.weekly, weekOf(now - 7 * DAY));
+  const donations = (data.donations || []).filter((d) => now - d.time < 7 * DAY);
+
+  const followers = new Map();
+  for (const ids of Object.values(data.favorites || {})) for (const id of ids) followers.set(id, (followers.get(id) || 0) + 1);
+  const topTeams = [...followers].sort((a, b) => b[1] - a[1]).slice(0, 5);
+
+  const usage = data.usage || {};
+  const actions = prev?.usage
+    ? Object.entries(usage).map(([a, n]) => [a, n - (prev.usage[a] || 0)]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    : [];
+
+  const monday = new Date(weekOf(now) + 'T12:00:00Z');
+  const sunday = new Date(monday.getTime() + 6 * DAY);
+  const day = (d) => d.toLocaleDateString('uk-UA', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+
+  const lines = [
+    `📊 <b>Тижневий звіт</b> · ${day(monday)} — ${day(sunday)}`,
+    '',
+    `👥 <b>Люди:</b> ${trend(people.length, prev?.people)}`,
+    `   нових: ${fresh} (минулого тижня ${freshBefore}) · активних: ${trend(active, prev?.active)}`,
+    `💬 <b>Групи:</b> ${trend(groups, prev?.groups)}`,
+  ];
+  for (const c of channels) {
+    lines.push(`📣 <b>«${escape(c.title)}»:</b> ${c.count === null ? '?' : trend(c.count, prev?.channels?.[c.id])} підписн.`);
+  }
+  lines.push(
+    `🎯 <b>Прогнози:</b> зіграно ${thisWeek.played} (минулого тижня ${lastWeek.played}) · гравців ${thisWeek.players.size}`,
+    `   точних рахунків: ${thisWeek.exact} · вгаданих результатів: ${thisWeek.outcome}`
+  );
+  if (donations.length) lines.push(`⭐ <b>Донати:</b> ${donations.length} · ${donations.reduce((s, d) => s + d.stars, 0)} зірок`);
+  if (topTeams.length) {
+    lines.push('', '❤️ <b>Улюблені команди:</b>', ...topTeams.map(([id, n], i) => `   ${i + 1}. ${escape(teamName(id))} — ${n}`));
+  }
+  lines.push('', '🔝 <b>Що робили за тиждень:</b>');
+  if (actions.length) lines.push(...actions.map(([a, n]) => `   ${escape(a)} — ${n}`));
+  else lines.push(prev ? '   нічого' : '   <i>з’явиться з наступного звіту (зараз — перший знімок)</i>');
+
+  const snapshot = {
+    time: now,
+    people: people.length,
+    active,
+    groups,
+    usage: { ...usage },
+    channels: Object.fromEntries(channels.filter((c) => c.count !== null).map((c) => [c.id, c.count])),
+  };
+  return { text: lines.join('\n'), snapshot };
+}
+
+export async function weeklyReportText(bot, { save = false } = {}) {
+  const channels = await Promise.all(
+    getChannels().map(async (c) => ({ id: c.id, title: c.title, count: await bot.api.getChatMemberCount(c.id).catch(() => null) }))
+  );
+  const teams = await getAllTeams().catch(() => []);
+  const names = new Map(teams.map((t) => [t.id, t.shortName || t.name]));
+  const { text, snapshot } = buildWeeklyReport(statsData(), {
+    prev: getMeta('reportSnapshot') || null,
+    channels,
+    teamName: (id) => names.get(id) || `команда ${id}`,
+  });
+  if (save) setMeta('reportSnapshot', snapshot);
+  return text;
+}
+
+export function startWeeklyReport(bot) {
+  setInterval(async () => {
+    const owner = ownerId();
+    if (!owner) return;
+    const local = new Date(new Date().toLocaleString('en-US', { timeZone: REPORT_TZ }));
+    const week = weekOf();
+    if (local.getDay() !== REPORT.day || local.getHours() < REPORT.hour || getMeta('reportWeek') === week) return;
+    setMeta('reportWeek', week);
+    try {
+      await bot.api.sendMessage(owner, await weeklyReportText(bot, { save: true }), { parse_mode: 'HTML' });
+    } catch (error) {
+      console.error('Тижневий звіт не надіслався:', error.description || error.message);
     }
   }, 10 * MINUTE).unref();
 }

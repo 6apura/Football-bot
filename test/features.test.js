@@ -75,3 +75,42 @@ test('Відновлення: перевіряє файл і замінює да
   replaceDb(backup);
   assert.deepEqual(getFavorites(5), [57]);
 });
+
+test('Тижневий звіт: нові, активні, прогнози тижня, різниця з минулим знімком', async () => {
+  const { buildWeeklyReport, trend } = await import('../owner.js');
+  const { weekOf } = await import('../db.js');
+  const now = Date.parse('2026-12-13T19:00:00Z'); // неділя
+  const day = 24 * 3600e3;
+  const data = {
+    users: {
+      1: { first: now - 2 * day, last: now - day, n: 5 }, // новий і активний
+      2: { first: now - 10 * day, last: now - 20 * day, n: 1 }, // новий минулого тижня, неактивний
+      3: { first: now - 30 * day, last: now - 3 * day, n: 9 },
+      '-100': { first: now - 30 * day, last: now, n: 3 }, // група
+    },
+    weekly: {
+      1: { weeks: { [weekOf(now)]: { 1: { played: 4, exact: 1, outcome: 2 } }, [weekOf(now - 7 * day)]: { 1: { played: 2 } } } },
+      '-100': { weeks: { [weekOf(now)]: { 3: { played: 3, exact: 0, outcome: 1 } } } },
+    },
+    favorites: { 1: [57, 86], 3: [57] },
+    usage: { таблиця: 30, live: 10 },
+    donations: [{ userId: 1, stars: 50, time: now - day }],
+  };
+  const prev = { people: 2, active: 1, groups: 1, usage: { таблиця: 20, live: 10 }, channels: { '-5': 90 } };
+  const { text, snapshot } = buildWeeklyReport(data, {
+    now, prev, channels: [{ id: -5, title: 'Канал', count: 100 }], teamName: (id) => ({ 57: 'Арсенал', 86: 'Реал' })[id],
+  });
+  assert.match(text, /Люди:<\/b> 3 \(↑1\)/);
+  assert.match(text, /нових: 1 \(минулого тижня 1\) · активних: 2 \(↑1\)/);
+  assert.match(text, /Групи:<\/b> 1 \(=\)/);
+  assert.match(text, /«Канал»:<\/b> 100 \(↑10\)/);
+  assert.match(text, /зіграно 7 \(минулого тижня 2\) · гравців 2/);
+  assert.match(text, /Донати:<\/b> 1 · 50 зірок/);
+  assert.match(text, /1\. Арсенал — 2/);
+  assert.match(text, /таблиця — 10/);
+  assert.doesNotMatch(text, /live —/); // за тиждень не користувались
+  assert.equal(snapshot.people, 3);
+  assert.equal(snapshot.channels[-5], 100);
+  assert.equal(trend(5, undefined), '5');
+  assert.equal(trend(3, 7), '3 (↓4)');
+});
