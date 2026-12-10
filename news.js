@@ -136,6 +136,7 @@ function parseDate(s) {
   return Date.parse(s) || 0;
 }
 
+const ACCENTS = { grave: '\u0300', acute: '\u0301', circ: '\u0302', uml: '\u0308', tilde: '\u0303', cedil: '\u0327' };
 const decode = (s) =>
   String(s ?? '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
@@ -151,6 +152,8 @@ const decode = (s) =>
     .replace(/&hellip;/g, '…')
     .replace(/&[rl]squo;|&#8217;/g, '’')
     .replace(/&amp;/g, '&')
+    // «Solid&agrave;ria» → «Solidària» (буває й закодовано двічі, тому після &amp;)
+    .replace(/&([a-z])(grave|acute|circ|uml|tilde|cedil);/gi, (_, letter, mark) => (letter + ACCENTS[mark.toLowerCase()]).normalize('NFC'))
     .trim();
 
 // Заголовок без «ФОТО.» і «(ВІДЕО)», а прізвища — не ВЕЛИКИМИ («Олег ФЕДОРЧУК» → «Олег Федорчук»)
@@ -865,7 +868,7 @@ export function startNews(bot) {
       r.seen = [post.id, ...r.seen].slice(0, 100);
       save();
       if (!story) continue;
-      const item = { title: story.title, description: story.text, link: post.link, time: post.time, source: 'Фабріціо Романо', credit: 'За даними' };
+      const item = { title: story.title, description: story.text, link: post.link, time: post.time, image: post.image, source: 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
       if (isSeen(item, state)) continue; // про це вже писав інший сайт
       remember(state, [item]);
       state.lastNewsUa = isUkrainianNews(item);

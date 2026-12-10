@@ -160,13 +160,14 @@ test('Романо: розбір каналу, відбір і переказ', 
   const { parseChannel, isEvent, retell } = await import('../romano.js');
   const { pickRomano, storyCaption } = await import('../news.js');
   const block = (id, text) =>
-    `<div class="tgme_widget_message_wrap"><div data-post="FabrizioRomanoTG/${id}"><div class="tgme_widget_message_text js">${text} <a href="x">https://t.co/abc</a><br/> — Fabrizio Romano (@FabrizioRomano)<br/> Dec 10, 2026</div><time datetime="2026-12-10T1${id}:00:00+00:00"></time></div></div>`;
+    `<div class="tgme_widget_message_wrap"><div data-post="FabrizioRomanoTG/${id}"><i class="link_preview_image" style="background-image:url('https://cdn4.telesco.pe/file/${id}.jpg')"></i><div class="tgme_widget_message_text js">${text} <a href="x">https://t.co/abc</a><br/> — Fabrizio Romano (@FabrizioRomano)<br/> Dec 10, 2026</div><time datetime="2026-12-10T1${id}:00:00+00:00"></time></div></div>`;
   const posts = parseChannel(
     block(1, 'Official, confirmed. Unai Emery signs new long term deal at Aston Villa&#33;') +
       block(2, 'Jude Bellingham: &quot;I will sign one day&quot;') + block(3, 'RT @GoldCup: official venues') + block(4, 'X agrees new contract') + block(5, 'New YouTube Video Uploaded, deal')
   );
   assert.equal(posts[0].text, 'Official, confirmed. Unai Emery signs new long term deal at Aston Villa!');
   assert.equal(posts[0].link, 'https://t.me/FabrizioRomanoTG/1');
+  assert.equal(posts[0].image, 'https://cdn4.telesco.pe/file/1.jpg');
   assert.deepEqual(posts.filter(isEvent).map((p) => p.id), [1, 4]);
   const now = Date.parse('2026-12-10T14:30:00Z');
   assert.deepEqual(pickRomano(posts.filter(isEvent), [], now, 4 * 3600e3).map((p) => p.id), [1, 4]); // офіційне — першим
@@ -185,4 +186,9 @@ test('Романо: розбір каналу, відбір і переказ', 
   const caption = storyCaption({ title: story.title, description: story.text, link: posts[0].link, source: 'Фабріціо Романо', credit: 'За даними' }, { hot: { tag: 'КОНТРАКТ' } });
   assert.match(caption, /За даними: <a href="https:\/\/t\.me\/FabrizioRomanoTG\/1">Фабріціо Романо<\/a>/);
   assert.match(caption, /до 2031 року/);
+});
+
+test('Новини: літери з наголосами в RSS', () => {
+  const item = (t) => `<item><title>${t}</title><link>https://a.b/1</link></item>`;
+  assert.equal(parseRss(item('Вечір Solid&amp;agrave;ria, Fern&aacute;ndez'))[0].title, 'Вечір Solidària, Fernández');
 });
