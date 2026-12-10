@@ -124,3 +124,27 @@ test('TikTok: підпис із хештегами без пробілів і р
   assert.match(text, /#реалмадрид #мансіті #лігачемпіонів/);
   assert.doesNotMatch(text, /</);
 });
+
+test('TikTok: результати вчора, вікторина, бомбардири', async () => {
+  const { pickResults, pickQuizTeams, pickTopScorers } = await import('../tiktokPosts.js');
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const match = (id, code, home, away, score, day = '09', status = 'FINISHED') => ({
+    id, status, utcDate: `2026-12-${day}T20:00:00Z`, competition: { code },
+    homeTeam: { id: id * 1000, name: home }, awayTeam: { id: id * 1000 + 1, name: away }, score: { fullTime: { home: score[0], away: score[1] } },
+  });
+  const results = pickResults([
+    match(1, 'CL', 'Ланс', 'Буде-Глімт', [4, 0]), match(2, 'CL', 'Слован', 'Шахтар', [0, 3]),
+    match(3, 'CL', 'ПСВ', 'Порту', [1, 1], '08'), match(4, 'ELC', 'Дербі', 'Бристоль', [3, 0]), match(5, 'CL', 'Бетіс', 'Комо', [null, null], '09', 'TIMED'),
+  ], now);
+  assert.deepEqual(results.map((m) => m.id), [2, 1]); // перемога українців — перша; позавчора, чужі ліги й незіграні — ні
+
+  const teams = [57, 61, 64, 900, 901, 902].map((id) => ({ id, crest: 'x', leagueCode: 'PL' }));
+  const quiz = pickQuizTeams(teams, now);
+  assert.equal(new Set(quiz.map((t) => t.id)).size, 3);
+  assert.deepEqual(quiz, pickQuizTeams(teams, now + 3600e3)); // того ж дня — ті самі
+  assert.notDeepEqual(quiz, pickQuizTeams(teams, now + 24 * 3600e3));
+  assert.deepEqual(pickQuizTeams([], now), []);
+
+  const top = pickTopScorers([{ goals: 7, assists: null, n: 'a' }, { goals: 7, assists: 2, n: 'b' }, { goals: 12, n: 'c' }]);
+  assert.deepEqual(top.map((s) => s.n), ['c', 'b', 'a']);
+});

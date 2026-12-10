@@ -1909,3 +1909,115 @@ export async function renderTikTokSlides({ teamA, teamB, statsA, statsB, posA, p
 
   return Promise.all([first, second, third, fourth].map((body, i, all) => toPng(slide(i, all.length, body))));
 }
+
+const slideTitle = (value, y = 340, size = 64) => text(TX, y, value, { size, weight: 800, color: C.gold, spacing: 2 });
+const toSlides = (bodies) => Promise.all(bodies.map((body, i) => toPng(slide(i, bodies.length, body))));
+
+// Останній слайд кожної каруселі: питання + золота плашка з каналом
+const callToAction = (title, question, lines, channel) =>
+  slideTitle(title, 340, Math.min(64, Math.floor(860 / (title.length * 0.74)))) +
+  text(TX, 620, question[0], { size: 74, weight: 800 }) +
+  text(TX, 715, question[1] || '', { size: 74, weight: 800 }) +
+  text(TX, 840, 'Пиши в коментарях', { size: 48, weight: 700, color: C.muted }) +
+  `<rect x="70" y="940" width="860" height="400" rx="36" fill="${C.gold}"/>` +
+  text(TX, 1030, lines[0], { size: 50, weight: 800, color: '#0b3d24' }) +
+  text(TX, 1095, lines[1], { size: 50, weight: 800, color: '#0b3d24' }) +
+  text(TX, 1185, 'Telegram-канал', { size: 34, weight: 700, color: '#0b3d24' }) +
+  text(TX, 1275, `@${channel}`, { size: 66, weight: 800, color: '#0b3d24' });
+
+// Результати вчора: головний матч великим → решта списком → питання
+export async function renderTikTokResults({ main, others, league, dateLabel, channel }) {
+  const crests = new Map(await Promise.all([main, ...others].flatMap((m) => [m.homeTeam, m.awayTeam]).map(async (t) => [t.id, await loadCrest(t.crest)])));
+  const score = (m, sep = ':') => `${m.score.fullTime.home}${sep}${m.score.fullTime.away}`;
+  const head = (x, team) => crest(x, 660, 290, crests.get(team.id), team) + bigName(x, 905, team, 400, 46);
+  const first =
+    slideTitle('РЕЗУЛЬТАТ ДНЯ') +
+    text(TX, 410, league, { size: 34, weight: 700, color: C.muted, maxWidth: 800 }) +
+    head(270, main.homeTeam) + head(730, main.awayTeam) +
+    text(TX, 1190, score(main), { size: 230, weight: 800 }) +
+    text(TX, 1320, dateLabel, { size: 40, weight: 700, color: C.gold });
+  const rows = others.map((m, i) => {
+    const y = 420 + i * 138;
+    const side = (x, nameX, anchor, team, won) =>
+      crest(x, y + 59, 66, crests.get(team.id), team) +
+      text(nameX, y + 71, teamName(team), {
+        size: Math.min(32, Math.floor(235 / (teamName(team).length * 0.66))), weight: won ? 800 : 700, color: won ? C.white : C.muted, anchor,
+      });
+    const { home, away } = m.score.fullTime;
+    return (
+      `<rect x="50" y="${y}" width="900" height="118" rx="24" fill="${C.panel}"/>` +
+      side(108, 160, 'start', m.homeTeam, home >= away) + side(892, 840, 'end', m.awayTeam, away >= home) +
+      text(TX, y + 78, score(m), { size: 52, weight: 800, color: C.gold })
+    );
+  }).join('');
+  return toSlides([
+    first,
+    ...(others.length ? [slideTitle('ІНШІ РЕЗУЛЬТАТИ') + rows] : []),
+    callToAction('ТВОЯ ДУМКА', ['Який результат', 'здивував?'], ['Усі результати', 'щовечора'], channel),
+  ]);
+}
+
+// Вікторина: розмита емблема → відповідь
+export async function renderTikTokQuiz({ teams, channel }) {
+  const crests = await Promise.all(teams.map((t) => loadCrest(t.crest)));
+  if (crests.some((c) => !c)) throw new Error('не завантажилась емблема для вікторини');
+  // Емблема на світлому колі: так видно і темні логотипи
+  const badgeSvg = (uri, size, blur) =>
+    `<circle cx="${TX}" cy="780" r="330" fill="#eef5f0"/>` +
+    (blur ? `<defs><filter id="blur" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="${blur}"/></filter></defs>` : '') +
+    `<g${blur ? ' filter="url(#blur)"' : ''}><image href="${uri}" x="${TX - size / 2}" y="${780 - size / 2}" width="${size}" height="${size}" preserveAspectRatio="xMidYMid meet"/></g>`;
+  const levels = ['ЛЕГКО', 'СКЛАДНІШЕ', 'ДЛЯ ЗНАВЦІВ'];
+  const intro =
+    slideTitle('ВІКТОРИНА') +
+    `<circle cx="${TX}" cy="680" r="220" fill="${C.panel}" stroke="${C.gold}" stroke-width="8"/>` +
+    text(TX, 790, '?', { size: 310, weight: 800, color: C.gold }) +
+    text(TX, 1060, 'ВГАДАЙ КЛУБ', { size: 100, weight: 800 }) +
+    text(TX, 1150, 'за розмитою емблемою', { size: 50, weight: 700 }) +
+    text(TX, 1290, `${teams.length} емблеми · гортай далі`, { size: 38, weight: 700, color: C.gold });
+  const rounds = teams.flatMap((team, i) => [
+    slideTitle(`${i + 1} З ${teams.length}`) + text(TX, 405, levels[i] || '', { size: 34, weight: 800, color: C.muted, spacing: 2 }) +
+      badgeSvg(crests[i], 430, 20 + i * 9) + text(TX, 1240, 'ЩО ЦЕ ЗА КЛУБ?', { size: 72, weight: 800 }) +
+      text(TX, 1330, 'відповідь — на наступному слайді', { size: 34, weight: 700, color: C.gold }),
+    slideTitle('ВІДПОВІДЬ') + badgeSvg(crests[i], 430, 0) + bigName(TX, 1250, team, 840, 100),
+  ]);
+  return toSlides([intro, ...rounds, callToAction('ТВІЙ РЕЗУЛЬТАТ', ['Скільки', `з ${teams.length} вгадав?`], ['Футбол щодня:', 'новини й прогнози'], channel)]);
+}
+
+// Топ-5 бомбардирів: №1 відкриваємо окремим слайдом
+export async function renderTikTokScorers({ scorers, league, dateLabel, channel }) {
+  const crests = await Promise.all(scorers.map((s) => loadCrest(s.team.crest)));
+  const surname = (s, width, size) => Math.min(size, Math.floor(width / (s.length * 0.64)));
+  const list = scorers.map((s, i) => {
+    const y = 420 + i * 170;
+    const hidden = i === 0;
+    const label = hidden ? '? ? ?' : s.player.name;
+    return (
+      `<rect x="50" y="${y}" width="900" height="148" rx="28" fill="${C.panel}"${hidden ? ` stroke="${C.gold}" stroke-width="4"` : ''}/>` +
+      text(105, y + 92, String(i + 1), { size: 54, weight: 800, color: C.gold }) +
+      (hidden ? '' : crest(205, y + 74, 86, crests[i], s.team)) +
+      text(hidden ? 170 : 280, y + (hidden ? 92 : 66), label, { size: surname(label, 480, 42), weight: 800, anchor: 'start' }) +
+      (hidden ? '' : text(280, y + 112, teamName(s.team), { size: 28, weight: 700, color: C.muted, anchor: 'start' })) +
+      text(870, y + 94, hidden ? '?' : String(s.goals), { size: 64, weight: 800, color: C.gold })
+    );
+  }).join('');
+  const top = scorers[0];
+  const stats = [['голів', top.goals], ['матчів', top.playedMatches]].filter(([, v]) => v != null);
+  return toSlides([
+    slideTitle('ТОП-5') + text(TX, 410, league, { size: 38, weight: 700, color: C.muted, maxWidth: 800 }) +
+      `<circle cx="${TX}" cy="700" r="210" fill="${C.panel}" stroke="${C.gold}" stroke-width="8"/>` +
+      text(TX, 780, '№1', { size: 210, weight: 800, color: C.gold }) +
+      text(TX, 1100, 'ХТО НАЙКРАЩИЙ', { size: 88, weight: 800 }) + text(TX, 1205, 'БОМБАРДИР?', { size: 88, weight: 800 }) +
+      text(TX, 1325, dateLabel, { size: 38, weight: 700, color: C.gold }),
+    slideTitle('ХТО ПЕРШИЙ?') + list + text(TX, 1320, 'За рівної кількості голів — за асистами', { size: 26, weight: 500, color: C.muted }),
+    slideTitle('НОМЕР ОДИН') + crest(TX, 640, 330, crests[0], top.team) +
+      text(TX, 975, top.player.name, { size: surname(top.player.name, 860, 88), weight: 800 }) +
+      text(TX, 1045, teamName(top.team), { size: 42, weight: 700, color: C.muted }) +
+      stats.map(([label, value], i) => {
+        const x = stats.length === 1 ? TX : 285 + i * 430;
+        return `<rect x="${x - 195}" y="1110" width="390" height="250" rx="32" fill="${C.panel}"/>` +
+          text(x, 1260, String(value), { size: 130, weight: 800, color: i ? C.white : C.gold }) +
+          text(x, 1325, label, { size: 36, weight: 700, color: C.muted });
+      }).join(''),
+    callToAction('ТВІЙ ПРОГНОЗ', ['Хто буде першим', 'у кінці сезону?'], ['Голи й таблиці', 'щодня'], channel),
+  ]);
+}

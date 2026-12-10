@@ -66,7 +66,7 @@ const FT = new Set(['FT', 'AET', 'PEN']); // фінальний свисток �
 const DONE = new Set(['FINISHED', 'AWARDED', 'POSTPONED', 'CANCELLED']);
 
 // Великі клуби (id football-data): матчі між ними — окремим постом
-const BIG_CLUBS = new Set([
+export const BIG_CLUBS = new Set([
   57, 61, 64, 65, 66, 73, // Арсенал, Челсі, Ліверпуль, Ман Сіті, Ман Юнайтед, Тоттенгем
   78, 81, 86, // Атлетико, Барселона, Реал
   3, 4, 5, // Баєр, Боруссія Д, Баварія
@@ -115,7 +115,7 @@ export function plural(n, [one, few, many]) {
   const [d, dd] = [n % 10, n % 100];
   return `${n} ${d === 1 && dd !== 11 ? one : d >= 2 && d <= 4 && (dd < 12 || dd > 14) ? few : many}`;
 }
-const cleanLeague =(code) => (LEAGUES[code] || '').replace(/^[^\p{L}]+/u, '');
+export const cleanLeague = (code) => (LEAGUES[code] || '').replace(/^[^\p{L}]+/u, '');
 
 // ---------- Новини з RSS ----------
 
@@ -404,7 +404,7 @@ async function playerPhoto(latin) {
 
 // ---------- Що вважаємо топ-матчем ----------
 
-const isUkrainianClub = (team) => UA_CLUB.test(name(team) || '');
+export const isUkrainianClub = (team) => UA_CLUB.test(name(team) || '');
 
 function isBigMatch(m) {
   const code = m.competition?.code;
@@ -428,28 +428,33 @@ function goalNote(goal) {
 }
 const minute = (e) => `${e.time.elapsed}${e.time.extra ? '+' + e.time.extra : ''}'`;
 
+// Наскільки матч цікавий: турнір + великі клуби + наші клуби в єврокубках
+export function matchWeight(m) {
+  const code = m.competition?.code;
+  let score = LEAGUE_WEIGHT[code] || 0;
+  for (const t of [m.homeTeam, m.awayTeam]) {
+    if (BIG_CLUBS.has(t.id)) score += 4;
+    if (code !== 'UPL' && isUkrainianClub(t)) score += 5;
+  }
+  return isBigMatch(m) ? score + 4 : score;
+}
+
 // ⭐ Матч дня: найцікавіший матч сьогодні, що почнеться не раніше ніж за годину.
-// Бали: турнір + великі клуби + наші клуби в єврокубках. Нічого вартого — не публікуємо
+// Нічого вартого — не публікуємо
 export function pickMatchOfDay(matches, now = Date.now(), date = now, minScore = 7) {
   const today = kyivDay(date);
   let best = null;
   let bestScore = 0;
   for (const m of matches) {
     if (!isUpcoming(m) || kyivDay(m.utcDate) !== today || Date.parse(m.utcDate) - now < HOUR) continue;
-    const code = m.competition?.code;
-    let score = LEAGUE_WEIGHT[code] || 0;
-    for (const t of [m.homeTeam, m.awayTeam]) {
-      if (BIG_CLUBS.has(t.id)) score += 4;
-      if (code !== 'UPL' && isUkrainianClub(t)) score += 5;
-    }
-    if (isBigMatch(m)) score += 4;
+    const score = matchWeight(m);
     if (score > bestScore) [best, bestScore] = [m, score];
   }
   return bestScore >= minScore ? best : null;
 }
 
 // Підпис до каруселі TikTok — звичайний текст, щоб одразу скопіювати
-const hashtag = (s) => '#' + String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export const hashtag = (s) => '#' + String(s).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').replace(/^серіяa$/, 'серіяа'); // «Серія A» — з латинською A
 export function tiktokCaption(m) {
   const [home, away] = [name(m.homeTeam), name(m.awayTeam)];
   const tags = ['#футбол', hashtag(home), hashtag(away), hashtag(cleanLeague(m.competition?.code).split('—').pop()), '#матчдня', '#прогноз'];
@@ -476,8 +481,9 @@ export async function buildTikTok(m, channel = 'third_half_ua') {
 }
 
 // Топ-матч сьогодні чи завтра, а якщо немає — найцікавіший з решти. null — матчів немає
-export async function findTikTokMatch(now = Date.now()) {
-  const matches = (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code));
+// skip — id матчу, який уже взяли (щоб знайти другий)
+export async function findTikTokMatch(now = Date.now(), skip = null) {
+  const matches = (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code) && m.id !== skip);
   const tomorrow = now + 24 * HOUR;
   return (
     pickMatchOfDay(matches, now) || pickMatchOfDay(matches, now, tomorrow) ||
