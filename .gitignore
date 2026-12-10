@@ -1,3 +1,6 @@
 node_modules/
 .env
 data/
+
+# Слайди для TikTok (npm run tiktok)
+тік ток проект/

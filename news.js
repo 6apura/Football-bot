@@ -463,6 +463,28 @@ async function compareMatch(m) {
   return compareTeams(full(m.homeTeam), full(m.awayTeam));
 }
 
+// Карусель «Матч дня» для TikTok: 4 слайди і підпис (бот надсилає їх власнику, tiktok.js зберігає в папку).
+// Час — київський: у TikTok нас бачать переважно з України
+export async function buildTikTok(m, channel = 'third_half_ua') {
+  const kyiv = (options) => new Date(m.utcDate).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv', ...options });
+  const slides = await renderTikTokSlides(await compareMatch(m), {
+    league: cleanLeague(m.competition?.code).split('—').pop().trim(),
+    when: `${kyiv({ day: 'numeric', month: 'long' })} · ${kyiv({ hour: '2-digit', minute: '2-digit' })} (Київ)`,
+    channel,
+  });
+  return { slides, caption: tiktokCaption(m) };
+}
+
+// Топ-матч сьогодні чи завтра, а якщо немає — найцікавіший з решти. null — матчів немає
+export async function findTikTokMatch(now = Date.now()) {
+  const matches = (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code));
+  const tomorrow = now + 24 * HOUR;
+  return (
+    pickMatchOfDay(matches, now) || pickMatchOfDay(matches, now, tomorrow) ||
+    pickMatchOfDay(matches, now, now, 1) || pickMatchOfDay(matches, now, tomorrow, 1)
+  );
+}
+
 async function tryEvents(m) {
   if (!process.env.API_FOOTBALL_KEY || budgetLeft() <= RESERVE) return { fixture: null, events: [] };
   try {
@@ -599,20 +621,13 @@ export function startNews(bot) {
     return true;
   }
 
-  // 🎬 Карусель «Матч дня» для TikTok — надсилаємо власнику файлами (без стиснення) і підпис окремо.
-  // Час — київський: у TikTok нас бачать переважно з України
+  // 🎬 Карусель для TikTok — власнику файлами (без стиснення), підпис окремо
   async function sendTikTok(chatId, m) {
-    const kyiv = (options) => new Date(m.utcDate).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv', ...options });
-    const channel = getChannels().find((c) => c.username)?.username || 'third_half_ua';
-    const slides = await renderTikTokSlides(await compareMatch(m), {
-      league: cleanLeague(m.competition?.code).split('—').pop().trim(),
-      when: `${kyiv({ day: 'numeric', month: 'long' })} · ${kyiv({ hour: '2-digit', minute: '2-digit' })} (Київ)`,
-      channel,
-    });
+    const { slides, caption } = await buildTikTok(m, getChannels().find((c) => c.username)?.username);
     await bot.api.sendMediaGroup(chatId, slides.map((png, i) => InputMediaBuilder.document(new InputFile(png, `tiktok-${i + 1}.png`))));
     await bot.api.sendMessage(
       chatId,
-      `🎬 <b>Карусель для TikTok</b>\nЗбережи 4 картинки → TikTok → «+» → вибери їх по порядку → додай музику.\n\nПідпис (натисни, щоб скопіювати):\n<pre>${escape(tiktokCaption(m))}</pre>`,
+      `🎬 <b>Карусель для TikTok</b>\nЗбережи 4 картинки → TikTok → «+» → вибери їх по порядку → додай музику.\n\nПідпис (натисни, щоб скопіювати):\n<pre>${escape(caption)}</pre>`,
       { parse_mode: 'HTML' }
     );
   }
@@ -1215,14 +1230,9 @@ export function startNews(bot) {
     postDaySummary,
     postMatchOfDay,
     sendTikTok,
-    // /tiktok: топ-матч сьогодні чи завтра, а якщо немає — найцікавіший з решти. false — матчів немає
+    // /tiktok. false — матчів немає
     async tiktokNow(chatId) {
-      const matches = (await getMatchesAround()).filter((m) => OUR_LEAGUES.has(m.competition?.code));
-      const now = Date.now();
-      const tomorrow = now + 24 * HOUR;
-      const best =
-        pickMatchOfDay(matches, now) || pickMatchOfDay(matches, now, tomorrow) ||
-        pickMatchOfDay(matches, now, now, 1) || pickMatchOfDay(matches, now, tomorrow, 1);
+      const best = await findTikTokMatch();
       if (best) await sendTikTok(chatId, best);
       return Boolean(best);
     },
