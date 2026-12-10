@@ -1,5 +1,6 @@
 // 🎬 Додаткові каруселі для TikTok: результати вчора, вікторина, бомбардири.
-// Кожна функція повертає { title, slides, caption } або null, якщо сьогодні немає з чого робити.
+// Кожна функція повертає { title, slides | video, caption } або null, якщо сьогодні немає з чого робити.
+// video: true — те саме відео в MP4; клуби й ліга там інші, ніж у каруселі того ж дня.
 
 import { getMatchesAround, getAllTeams, getScorers } from './football.js';
 import { renderTikTokResults, renderTikTokQuiz, renderTikTokScorers } from './cards.js';
@@ -16,6 +17,10 @@ const dayLabel = (date) => new Date(date).toLocaleDateString('uk-UA', { timeZone
 const leagueName = (code) => cleanLeague(code).split('—').pop().trim();
 const dayNumber = (now) => Math.floor(Date.parse(kyivDay(now)) / DAY);
 const tags = (...list) => [...new Set(list)].filter((t) => t.length > 1).join(' ');
+
+// Картинки або відео з тих самих даних (tiktokVideo.js підключаємо, лише коли він потрібен)
+const media = async (video, slides, videoFn, data) =>
+  video ? { video: await (await import('./tiktokVideo.js'))[videoFn](data) } : { slides: await slides(data) };
 
 // Вчорашні матчі від найцікавішого. Серед рівних — де забили більше; перемога українського клубу — першою
 export function pickResults(matches, now = Date.now(), limit = 8) {
@@ -46,22 +51,22 @@ export async function buildResults(now = Date.now()) {
 
 // Три клуби на день: два великі й один менш очевидний. Дата визначає вибір, тож повторний запуск дає те саме,
 // а сусідні дні — різне
-export function pickQuizTeams(teams, now = Date.now()) {
+export function pickQuizTeams(teams, now = Date.now(), video = false) {
   const clubs = teams.filter((t) => t.crest && ['PL', 'PD', 'SA', 'BL1', 'FL1'].includes(t.leagueCode)).sort((a, b) => a.id - b.id);
   const big = clubs.filter((t) => BIG_CLUBS.has(t.id));
   const rest = clubs.filter((t) => !BIG_CLUBS.has(t.id));
   if (big.length < 2 || !rest.length) return [];
   const day = dayNumber(now);
-  const first = (day * 2) % big.length;
-  return [big[first], big[(first + 1) % big.length], rest[(day * 7) % rest.length]];
+  const first = (day * 2 + (video ? 5 : 0)) % big.length;
+  return [big[first], big[(first + (video ? 3 : 1)) % big.length], rest[(day * 7 + (video ? Math.floor(rest.length / 2) : 0)) % rest.length]];
 }
 
-export async function buildQuiz(now = Date.now()) {
-  const teams = pickQuizTeams(await getAllTeams(), now);
+export async function buildQuiz(now = Date.now(), video = false) {
+  const teams = pickQuizTeams(await getAllTeams(), now, video);
   if (!teams.length) return null;
   return {
     title: 'Вікторина — вгадай клуб',
-    slides: await renderTikTokQuiz({ teams, channel: CHANNEL }),
+    ...(await media(video, renderTikTokQuiz, 'renderQuizVideo', { teams, channel: CHANNEL })),
     caption: `Вгадаєш усі ${teams.length} клуби за розмитою емблемою? 👀\nПиши свій результат у коментарях 👇\n\n${tags('#футбол', '#вікторина', '#вгадайклуб', '#футбольнавікторина', '#тест')}`,
   };
 }
@@ -69,14 +74,14 @@ export async function buildQuiz(now = Date.now()) {
 export const pickTopScorers = (scorers) =>
   [...scorers].sort((a, b) => b.goals - a.goals || (b.assists || 0) - (a.assists || 0) || a.playedMatches - b.playedMatches).slice(0, 5);
 
-export async function buildScorers(now = Date.now()) {
-  const code = SCORER_LEAGUES[dayNumber(now) % SCORER_LEAGUES.length]; // щодня інша ліга
+export async function buildScorers(now = Date.now(), video = false) {
+  const code = SCORER_LEAGUES[(dayNumber(now) + (video ? 2 : 0)) % SCORER_LEAGUES.length]; // щодня інша ліга
   const scorers = pickTopScorers(await getScorers(code));
   if (scorers.length < 5) return null;
   const league = leagueName(code);
   return {
     title: `Бомбардири — ${league}`,
-    slides: await renderTikTokScorers({ scorers, league, dateLabel: `станом на ${dayLabel(now)}`, channel: CHANNEL }),
+    ...(await media(video, renderTikTokScorers, 'renderScorersVideo', { scorers, league, dateLabel: `станом на ${dayLabel(now)}`, channel: CHANNEL })),
     caption: `Топ-5 бомбардирів: ${league} ⚽\nХто буде першим у кінці сезону? Пиши 👇\n\n${tags('#футбол', hashtag(league), '#бомбардир', '#топ5', '#голи')}`,
   };
 }

@@ -2021,3 +2021,12 @@ export async function renderTikTokScorers({ scorers, league, dateLabel, channel 
     callToAction('ТВІЙ ПРОГНОЗ', ['Хто буде першим', 'у кінці сезону?'], ['Голи й таблиці', 'щодня'], channel),
   ]);
 }
+
+// Кадр відео: той самий SVG, але без стиснення в PNG — одразу пікселі RGBA
+async function toPixels(svg) {
+  await init();
+  return new Resvg(svg, { font: { fontBuffers, defaultFontFamily: 'Montserrat', loadSystemFonts: false } }).render().pixels;
+}
+
+// Деталі для tiktokVideo.js — щоб відео виглядали так само, як слайди
+export const tiktokKit = { C, FORM, TW, TH, TX, text, crest, loadCrest, teamName, bigName, placeLabel, slideTitle, slide, callToAction, toPixels };

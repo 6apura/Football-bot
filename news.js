@@ -468,16 +468,23 @@ async function compareMatch(m) {
   return compareTeams(full(m.homeTeam), full(m.awayTeam));
 }
 
-// Карусель «Матч дня» для TikTok: 4 слайди і підпис (бот надсилає їх власнику, tiktok.js зберігає в папку).
+// Дані для слайдів і відео «Матч дня»: [порівняння команд, підписи].
 // Час — київський: у TikTok нас бачать переважно з України
-export async function buildTikTok(m, channel = 'third_half_ua') {
+export async function tiktokMatchData(m, channel = 'third_half_ua') {
   const kyiv = (options) => new Date(m.utcDate).toLocaleString('uk-UA', { timeZone: 'Europe/Kyiv', ...options });
-  const slides = await renderTikTokSlides(await compareMatch(m), {
-    league: cleanLeague(m.competition?.code).split('—').pop().trim(),
-    when: `${kyiv({ day: 'numeric', month: 'long' })} · ${kyiv({ hour: '2-digit', minute: '2-digit' })} (Київ)`,
-    channel,
-  });
-  return { slides, caption: tiktokCaption(m) };
+  return [
+    await compareMatch(m),
+    {
+      league: cleanLeague(m.competition?.code).split('—').pop().trim(),
+      when: `${kyiv({ day: 'numeric', month: 'long' })} · ${kyiv({ hour: '2-digit', minute: '2-digit' })} (Київ)`,
+      channel,
+    },
+  ];
+}
+
+// Карусель «Матч дня» для TikTok: 4 слайди і підпис (бот надсилає їх власнику, tiktok.js зберігає в папку)
+export async function buildTikTok(m, channel) {
+  return { slides: await renderTikTokSlides(...(await tiktokMatchData(m, channel))), caption: tiktokCaption(m) };
 }
 
 // Топ-матч сьогодні чи завтра, а якщо немає — найцікавіший з решти. null — матчів немає
