@@ -54,6 +54,17 @@ test('Матч дня: топ-матч сьогодні, не раніше ні�
   assert.equal(pickMatchOfDay([soon], now), null);
 });
 
+test('Анонсований матч дня: стежимо за голами й результатом, навіть якщо великий клуб один', async () => {
+  const { isFollowed } = await import('../news.js');
+  const m = (id, home, away) => ({ id, competition: { code: 'EL' }, homeTeam: { id: home, name: `T${home}` }, awayTeam: { id: away, name: `T${away}` } });
+  const juve = m(7, 900, 109); // Хапоель — Ювентус
+  assert.equal(isFollowed(juve, 7), true);
+  assert.equal(isFollowed(juve, 8), false); // анонсували інший матч
+  assert.equal(isFollowed(juve, null), false);
+  assert.equal(isFollowed(juve, undefined), false); // стан від старої версії бота
+  assert.equal(isFollowed(m(9, 57, 61), 7), true); // топ-матч — завжди
+});
+
 test('Прогнози вболівальників: частки в сумі 100 і найчастіший рахунок', async () => {
   const { setPrediction, predictionSplit } = await import('../db.js');
   const user = (id) => ({ id, first_name: 'U' });

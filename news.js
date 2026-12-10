@@ -497,6 +497,10 @@ function isBigMatch(m) {
   return BIG_CLUBS.has(m.homeTeam.id) && BIG_CLUBS.has(m.awayTeam.id);
 }
 
+// За чим стежимо в каналі: топ-матчі та анонсований «Матч дня» (motdId), навіть якщо в ньому
+// лише один великий клуб — раз анонсували, покажемо голи й результат
+export const isFollowed = (m, motdId) => isBigMatch(m) || (motdId != null && m.id === motdId);
+
 const isGoal = (e) => e.type === 'Goal' && e.detail !== 'Missed Penalty';
 const isLive = (m) => m.status === 'IN_PLAY' || m.status === 'PAUSED';
 const isUpcoming = (m) => m.status === 'SCHEDULED' || m.status === 'TIMED';
@@ -1066,7 +1070,7 @@ export function startNews(bot) {
   async function realtimeMatches(matches, state) {
     const now = Date.now();
     const watched = matches.filter(
-      (m) => isBigMatch(m) && m.status !== 'FINISHED' && now >= Date.parse(m.utcDate) && now - Date.parse(m.utcDate) < 4 * HOUR
+      (m) => isFollowed(m, state.matchOfDayId) && m.status !== 'FINISHED' && now >= Date.parse(m.utcDate) && now - Date.parse(m.utcDate) < 4 * HOUR
     );
     if (!watched.length) return matches;
     const fixtures = await recentLiveFixtures({ every: 3 * MINUTE, reserve: GOAL_RESERVE });
@@ -1130,7 +1134,7 @@ export function startNews(bot) {
       if (state.goalDay !== today) [state.goalDay, state.goalCount] = [today, 0];
       const total = (s) => s.split(':').map(Number).reduce((a, b) => a + b, 0);
       for (const m of matches) {
-        if (!isBigMatch(m)) continue;
+        if (!isFollowed(m, state.matchOfDayId)) continue;
         const kickoff = Date.parse(m.utcDate);
         if (isUpcoming(m)) {
           if (kickoff - now < 3 * HOUR) state.live[m.id] ??= { score: '0:0', time: now };
@@ -1171,7 +1175,7 @@ export function startNews(bot) {
         if (m.status !== 'FINISHED' || state.results[m.id]) continue;
         state.results[m.id] = now;
         const fresh = now - Date.parse(m.utcDate) < 4 * HOUR; // після перезапуску старе не постимо
-        if (!channels.length || !fresh || !awake(hour) || !isBigMatch(m) || state.bigCount >= MAX_BIG_RESULTS) continue;
+        if (!channels.length || !fresh || !awake(hour) || !isFollowed(m, state.matchOfDayId) || state.bigCount >= MAX_BIG_RESULTS) continue;
         state.bigCount++;
         state.finished[m.id] = now; // у чергу: опублікуємо разом з іншими, що ось-ось завершаться
         save();
@@ -1201,7 +1205,7 @@ export function startNews(bot) {
       // 🏁 Публікуємо чергу, коли інші топ-матчі вже не на останніх хвилинах (або чекаємо понад 15 хв)
       const queue = Object.entries(state.finished);
       if (queue.length) {
-        const others = matches.some((m) => isBigMatch(m) && isLive(m) && now - Date.parse(m.utcDate) > 85 * MINUTE);
+        const others = matches.some((m) => isFollowed(m, state.matchOfDayId) && isLive(m) && now - Date.parse(m.utcDate) > 85 * MINUTE);
         if (!others || now - Math.min(...queue.map(([, t]) => t)) >= RESULTS_WAIT) {
           const list = queue.map(([id]) => matches.find((m) => String(m.id) === id)).filter((m) => m?.status === 'FINISHED');
           // Застаріла копія даних може на мить «повернути» матч у live — такі лишаємо в черзі (до години)
@@ -1246,9 +1250,10 @@ export function startNews(bot) {
       // ⭐ Матч дня о 10:30
       const minuteNow = Number(new Date().toLocaleString('en-GB', { timeZone: TZ, minute: '2-digit' }));
       if (channels.length && hour === MATCH_OF_DAY.hour && minuteNow >= MATCH_OF_DAY.minute && state.matchOfDay !== today) {
-        state.matchOfDay = today;
-        save();
         const best = pickMatchOfDay(matches, now);
+        state.matchOfDay = today;
+        state.matchOfDayId = best?.id ?? null; // далі fastCheck стежить за його голами й результатом
+        save();
         if (best) await postMatchOfDay(best, channels).catch((error) => console.error('Матч дня не вийшов:', error.message));
         if (best && ownerId()) await sendTikTok(ownerId(), best).catch((error) => console.error('Слайди TikTok не вийшли:', error.description || error.message));
       }
