@@ -23,6 +23,7 @@ import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
 import { getChannels, removeChannel, newsState, save } from './db.js';
 import { ownerId } from './owner.js';
+import { romanoEnabled, fetchRomano, retell } from './romano.js';
 import { withTz, cityOf } from './settings.js';
 
 const TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
@@ -268,6 +269,16 @@ const HOT_TYPES = [
 const HOT_DONE = /офіційно|підписав|перейшов|продан|придбав|визнали|отримав|виграв|став гравцем|травмув|травму|пошкодж|операці|вибув|звільн|відставк|призначен|очолив|дискваліф|рекорд|завершив кар|продовжив/i;
 const HOT_PER_DAY = 5;
 const HOT_GAP = 40 * MINUTE;
+// 📡 Романо: до 5 постів і 20 запитів до Claude на день; старіше за 3 години не беремо
+const ROMANO = { perDay: 5, callsPerDay: 20, maxAge: 3 * HOUR, every: 10 * MINUTE, pause: 30 * MINUTE };
+
+// Що ще не розглядали: спершу «here we go» й офіційне, далі — найсвіжіше
+export function pickRomano(posts, seen = [], now = Date.now(), maxAge = ROMANO.maxAge) {
+  const strong = (p) => (/here we go|\bofficial/i.test(p.text) ? 1 : 0);
+  return posts
+    .filter((p) => now - p.time < maxAge && !seen.includes(p.id))
+    .sort((a, b) => strong(b) - strong(a) || b.time - a.time);
+}
 
 // Зірки: «мбаппе» → Mbappe. Шукаємо початок слова, щоб «Ямаля», «Довбика» теж знаходились
 const STARS = Object.entries(ALIASES).map(([key, latin]) => [key.replace(/ь$/, ''), latin]);
@@ -368,7 +379,7 @@ export function storyCaption(item, { hot = null, paragraphs = [], description = 
     /["»”],?\s*[—–-]\s*(сказав|заявив|зазначив|додав|розповів|наголосив|підсумував|відзначив|поділився|пояснив)/i.test(p);
   const quote = paragraphs.find((p) => isQuote(p) && !lead.includes(p.slice(0, 40)));
   const tail =
-    `\n\n<i>Фото й джерело: <a href="${escape(item.link)}">${escape(item.source || new URL(item.link).hostname)}</a></i>` +
+    `\n\n<i>${item.credit || 'Фото й джерело'}: <a href="${escape(item.link)}">${escape(item.source || new URL(item.link).hostname)}</a></i>` +
     (signature ? `\n\n${signature}` : '');
   const visible = (s) => s.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot);/g, '_').length;
   let budget = 1000 - visible(title) - visible(tail);
@@ -841,6 +852,31 @@ export function startNews(bot) {
     return true;
   }
 
+  // 📡 Одна новина від Романо: переказ українською з посиланням на його допис
+  async function postRomano(state, channels, maxAge = ROMANO.maxAge) {
+    const r = (state.romano ??= { seen: [] });
+    const today = kyivDay();
+    if (r.day !== today) Object.assign(r, { day: today, posts: 0, calls: 0 });
+    if (r.posts >= ROMANO.perDay) return false;
+    for (const post of pickRomano(await fetchRomano(), r.seen, Date.now(), maxAge).slice(0, 3)) {
+      if (r.calls >= ROMANO.callsPerDay) return false;
+      r.calls++;
+      const story = await retell(post, state.seenTitles);
+      r.seen = [post.id, ...r.seen].slice(0, 100);
+      save();
+      if (!story) continue;
+      const item = { title: story.title, description: story.text, link: post.link, time: post.time, source: 'Фабріціо Романо', credit: 'За даними' };
+      if (isSeen(item, state)) continue; // про це вже писав інший сайт
+      remember(state, [item]);
+      state.lastNewsUa = isUkrainianNews(item);
+      r.posts++;
+      save();
+      await postStory(item, { hot: { tag: story.tag, star: story.player || null }, meta: {} }, channels);
+      return true;
+    }
+    return false;
+  }
+
   async function postText(text, link_preview_options, channels = getChannels(), reply_markup = buttons()) {
     for (const channel of channels) {
       try {
@@ -1201,6 +1237,22 @@ export function startNews(bot) {
         }
       }
 
+      // 📡 Новини від Романо. Збій (наприклад, скінчився баланс Claude) не зупиняє решту постів
+      if (
+        channels.length && romanoEnabled() && awake(hour) && hour !== 0 &&
+        now - (state.lastHot || 0) > STORY_GAP &&
+        now - (state.lastNews || 0) > STORY_GAP &&
+        now > (state.romanoNext || 0)
+      ) {
+        state.romanoNext = now + ROMANO.every;
+        try {
+          if (await postRomano(state, channels)) state.lastHot = Date.now();
+        } catch (error) {
+          state.romanoNext = now + ROMANO.pause;
+          console.error('Новини Романо не вийшли:', error.message);
+        }
+      }
+
       // 🌙 Підсумок дня о 23:30
       if (channels.length && hour === SUMMARY.hour && minuteNow >= SUMMARY.minute && state.summaryDay !== today) {
         state.summaryDay = today;
@@ -1252,6 +1304,7 @@ export function startNews(bot) {
     fastCheck, // для тестів
     postNews,
     postHot,
+    postRomano,
     async postNow(channels) {
       const state = newsState();
       const results = [];
@@ -1262,6 +1315,10 @@ export function startNews(bot) {
       const motd = best ? await postMatchOfDay(best, channels).catch((error) => (console.error('Матч дня не вийшов:', error.message), false)) : false;
       results.push(motd ? '⭐ матч дня' : '⭐ матчу дня зараз немає (топ-матч сьогодні, що почнеться не раніше ніж за годину)');
       results.push((await postHot(state, channels, 12 * HOUR)) ? '🔥 гаряча новина' : '🔥 гарячих новин зараз немає');
+      if (romanoEnabled()) {
+        const done = await postRomano(state, channels, 12 * HOUR).catch((error) => (console.error('Новини Романо не вийшли:', error.message), false));
+        results.push(done ? '📡 новина від Романо' : '📡 нової новини від Романо немає');
+      }
       results.push((await postNews(state, channels)) ? '📰 новини' : '📰 свіжих новин замало');
       return results;
     },

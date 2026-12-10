@@ -155,3 +155,34 @@ test('Змістовність і картка автора', async () => {
   assert.equal(paragraphs.length, 1);
   assert.match(paragraphs[0], /^Журналіст Ніколо/);
 });
+
+test('Романо: розбір каналу, відбір і переказ', async () => {
+  const { parseChannel, isEvent, retell } = await import('../romano.js');
+  const { pickRomano, storyCaption } = await import('../news.js');
+  const block = (id, text) =>
+    `<div class="tgme_widget_message_wrap"><div data-post="FabrizioRomanoTG/${id}"><div class="tgme_widget_message_text js">${text} <a href="x">https://t.co/abc</a><br/> — Fabrizio Romano (@FabrizioRomano)<br/> Dec 10, 2026</div><time datetime="2026-12-10T1${id}:00:00+00:00"></time></div></div>`;
+  const posts = parseChannel(
+    block(1, 'Official, confirmed. Unai Emery signs new long term deal at Aston Villa&#33;') +
+      block(2, 'Jude Bellingham: &quot;I will sign one day&quot;') + block(3, 'RT @GoldCup: official venues') + block(4, 'X agrees new contract') + block(5, 'New YouTube Video Uploaded, deal')
+  );
+  assert.equal(posts[0].text, 'Official, confirmed. Unai Emery signs new long term deal at Aston Villa!');
+  assert.equal(posts[0].link, 'https://t.me/FabrizioRomanoTG/1');
+  assert.deepEqual(posts.filter(isEvent).map((p) => p.id), [1, 4]);
+  const now = Date.parse('2026-12-10T14:30:00Z');
+  assert.deepEqual(pickRomano(posts.filter(isEvent), [], now, 4 * 3600e3).map((p) => p.id), [1, 4]); // офіційне — першим
+  assert.deepEqual(pickRomano(posts.filter(isEvent), [4], now).map((p) => p.id), []); // 1 — застара, 4 — вже була
+
+  let request;
+  const fake = (answer, stop_reason = 'end_turn') => ({
+    beta: { messages: { create: async (r) => ((request = r), { stop_reason, model: 'm', usage: {}, content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(answer) }] }) } },
+  });
+  const story = { publish: true, tag: 'КОНТРАКТ', title: 'Емері продовжив контракт з «Астон Віллою».', text: 'Нова угода діє до 2031 року.', player: '' };
+  assert.equal((await retell(posts[0], ['Стара новина'], fake(story))).title, 'Емері продовжив контракт з «Астон Віллою»');
+  assert.match(request.messages[0].content, /Стара новина[\s\S]*Unai Emery/);
+  assert.equal(await retell(posts[0], [], fake({ ...story, publish: false })), null);
+  assert.equal(await retell(posts[0], [], fake(story, 'refusal')), null);
+
+  const caption = storyCaption({ title: story.title, description: story.text, link: posts[0].link, source: 'Фабріціо Романо', credit: 'За даними' }, { hot: { tag: 'КОНТРАКТ' } });
+  assert.match(caption, /За даними: <a href="https:\/\/t\.me\/FabrizioRomanoTG\/1">Фабріціо Романо<\/a>/);
+  assert.match(caption, /до 2031 року/);
+});
