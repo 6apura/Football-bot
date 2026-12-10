@@ -49,6 +49,8 @@ test('Матч дня: топ-матч сьогодні, не раніше ні�
   const tomorrow = m(4, 'CL', 5, 524, 20); // наступного дня
   assert.equal(pickMatchOfDay([ordinary, bigPl, soon, tomorrow], now)?.id, 2);
   assert.equal(pickMatchOfDay([ordinary], now), null);
+  assert.equal(pickMatchOfDay([ordinary], now, now, 1)?.id, 1); // для /tiktok годиться й звичайний
+  assert.equal(pickMatchOfDay([bigPl, tomorrow], now, now + 24 * 3600e3)?.id, 4);
   assert.equal(pickMatchOfDay([soon], now), null);
 });
 
@@ -113,4 +115,12 @@ test('Тижневий звіт: нові, активні, прогнози ти
   assert.equal(snapshot.channels[-5], 100);
   assert.equal(trend(5, undefined), '5');
   assert.equal(trend(3, 7), '3 (↓4)');
+});
+
+test('TikTok: підпис із хештегами без пробілів і розмітки', async () => {
+  const { tiktokCaption } = await import('../news.js');
+  const text = tiktokCaption({ homeTeam: { name: 'Реал Мадрид' }, awayTeam: { name: 'Ман Сіті' }, competition: { code: 'CL' } });
+  assert.match(text, /Реал Мадрид — Ман Сіті: хто переможе/);
+  assert.match(text, /#реалмадрид #мансіті #лігачемпіонів/);
+  assert.doesNotMatch(text, /</);
 });

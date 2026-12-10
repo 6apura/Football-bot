@@ -638,6 +638,19 @@ async function sendApp(ctx) {
 bot.command('app', sendApp);
 
 // 💾 Резервна копія даних зараз (щодня о 04:00 вона приходить сама)
+// 🎬 Карусель «Матч дня» для TikTok: сама приходить о 10:30, а /tiktok — будь-коли
+bot.command('tiktok', async (ctx) => {
+  if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');
+  if (!newsApi) return ctx.reply('⏳ Бот ще запускається, спробуй за хвилину.');
+  try {
+    await ctx.replyWithChatAction('upload_document');
+    if (!(await newsApi.tiktokNow(ctx.chat.id))) await ctx.reply('📭 Сьогодні й завтра матчів у наших лігах немає — спробуй пізніше.');
+  } catch (error) {
+    console.error(error);
+    await ctx.reply(`❌ ${escapeHtml(error.description || error.message)}`);
+  }
+});
+
 // 📊 Тижневий звіт: сам приходить щонеділі о 20:00, а /report — будь-коли (знімок для порівняння не змінює)
 bot.command('report', async (ctx) => {
   if (!isOwner(ctx.from?.id)) return ctx.reply('🔒 Ця команда лише для власника бота.');

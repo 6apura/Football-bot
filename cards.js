@@ -1807,3 +1807,105 @@ export async function renderPlayerCompareCard(a, b) {
   body += text(W / 2, y + 24, 'голи й асисти — топ-ліги, поточний сезон', { size: 18, weight: 500, color: C.muted });
   return toPng(svgDoc(Math.max(H, y + 90), body));
 }
+
+// ---------- 🎬 Слайди для TikTok (1080×1920) ----------
+// Каруселя «Матч дня»: питання → форма й цифри → шанси → заклик. Кнопки TikTok закривають
+// правий край і низ (~400 px), тому важливе тримаємо вище й ближче до центру
+
+const TW = 1080;
+const TH = 1920;
+const TX = 500; // центр вмісту: трохи лівіше, бо справа кнопки TikTok
+
+function slide(index, total, body) {
+  let stripes = '';
+  for (let i = 1; i < 10; i += 2) stripes += `<rect x="${(i * TW) / 10}" width="${TW / 10}" height="${TH}" fill="#fff" opacity="0.035"/>`;
+  const dots = Array.from({ length: total }, (_, i) =>
+    `<rect x="${TX - (total * 60) / 2 + i * 60}" y="1440" width="44" height="8" rx="4" fill="${i === index ? C.gold : '#ffffff'}" opacity="${i === index ? 1 : 0.25}"/>`
+  ).join('');
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${TW}" height="${TH}" viewBox="0 0 ${TW} ${TH}">` +
+    `<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#12633a"/><stop offset="1" stop-color="${C.bgBottom}"/></linearGradient></defs>` +
+    `<rect width="${TW}" height="${TH}" fill="url(#bg)"/>${stripes}` +
+    // Логотип каналу: три золоті смуги + назва
+    [0, 1, 2].map((i) => `<rect x="${TX - 170 + i * 22}" y="168" width="12" height="44" fill="${C.gold}"/>`).join('') +
+    text(TX - 92, 204, 'ТРЕТІЙ ТАЙМ', { size: 36, weight: 800, anchor: 'start', spacing: 2 }) +
+    body + dots + `</svg>`
+  );
+}
+
+// Назва команди: довгу зменшуємо, а не обрізаємо
+const bigName = (x, y, team, maxWidth, size) => {
+  const value = teamName(team);
+  const fitted = Math.min(size, Math.floor(maxWidth / (value.length * 0.66)));
+  return text(x, y, value, { size: fitted, weight: 800 });
+};
+
+export async function renderTikTokSlides({ teamA, teamB, statsA, statsB, posA, posB, prediction: p }, { league, when, channel }) {
+  const [a, b] = await Promise.all([loadCrest(teamA.crest), loadCrest(teamB.crest)]);
+  const [LX, RX] = [270, 730];
+  const heads = (y, size) =>
+    crest(LX, y, size, a, teamA) + crest(RX, y, size, b, teamB) +
+    bigName(LX, y + size * 0.62 + 64, teamA, 400, 46) + bigName(RX, y + size * 0.62 + 64, teamB, 400, 46);
+  const title = (value, y = 340) => text(TX, y, value, { size: 64, weight: 800, color: C.gold, spacing: 2 });
+
+  const first =
+    title('МАТЧ ДНЯ') +
+    text(TX, 410, league, { size: 34, weight: 700, color: C.muted, maxWidth: 800 }) +
+    heads(690, 290) +
+    text(TX, 708, 'VS', { size: 52, weight: 800, color: C.gold }) +
+    text(TX, 1120, 'ХТО', { size: 110, weight: 800 }) +
+    text(TX, 1235, 'ПЕРЕМОЖЕ?', { size: 110, weight: 800 }) +
+    text(TX, 1335, when, { size: 40, weight: 700, color: C.gold });
+
+  const rows = [
+    ['Очок за гру', statsA.pointsPerGame, statsB.pointsPerGame, 1],
+    ['Забиває за гру', statsA.scoredPerGame, statsB.scoredPerGame, 1],
+    ['Пропускає за гру', statsA.concededPerGame, statsB.concededPerGame, -1],
+  ];
+  const second =
+    title('ХТО У ФОРМІ?') +
+    heads(530, 170) +
+    text(LX, 750, placeLabel(posA), { size: 26, weight: 700, color: C.muted }) +
+    text(RX, 750, placeLabel(posB), { size: 26, weight: 700, color: C.muted }) +
+    text(TX, 830, 'ОСТАННІ 5 МАТЧІВ', { size: 28, weight: 800, color: C.muted, spacing: 2 }) +
+    formRow(LX - (statsA.form.length * 52 - 8) / 2, 890, statsA.form, 'start') +
+    formRow(RX - (statsB.form.length * 52 - 8) / 2, 890, statsB.form, 'start') +
+    rows.map(([label, x, y, better], i) => {
+      const top = 960 + i * 145;
+      const diff = (Number(x.toFixed(1)) - Number(y.toFixed(1))) * better;
+      return (
+        `<rect x="70" y="${top}" width="860" height="120" rx="24" fill="${C.panel}"/>` +
+        text(190, top + 79, x.toFixed(1), { size: 56, weight: 800, color: diff > 0 ? C.gold : C.white }) +
+        text(TX, top + 71, label, { size: 34, weight: 700, color: C.muted }) +
+        text(810, top + 79, y.toFixed(1), { size: 56, weight: 800, color: diff < 0 ? C.teal : C.white })
+      );
+    }).join('');
+
+  const bar = (y, label, pct, color) =>
+    text(90, y, label, { size: 42, weight: 800, anchor: 'start', maxWidth: 600 }) +
+    text(910, y, `${pct}%`, { size: 64, weight: 800, color, anchor: 'end' }) +
+    `<rect x="90" y="${y + 28}" width="820" height="34" rx="17" fill="#fff" opacity="0.1"/>` +
+    `<rect x="90" y="${y + 28}" width="${Math.max(34, (820 * pct) / 100)}" height="34" rx="17" fill="${color}"/>`;
+  const third =
+    title('ШАНСИ НА ПЕРЕМОГУ') +
+    bar(510, teamName(teamA), p.winA, C.gold) +
+    bar(690, 'Нічия', p.draw, C.gray) +
+    bar(870, teamName(teamB), p.winB, C.teal) +
+    text(TX, 1060, 'НАЙІМОВІРНІШИЙ РАХУНОК', { size: 32, weight: 800, color: C.muted, spacing: 2 }) +
+    text(TX, 1230, p.likelyScore, { size: 170, weight: 800 }) +
+    text(TX, 1320, 'Розрахунок за останніми 10 матчами', { size: 26, weight: 500, color: C.muted }) +
+    text(TX, 1360, 'Не порада для ставок', { size: 26, weight: 500, color: C.muted });
+
+  const fourth =
+    title('ЯКИЙ ТВІЙ РАХУНОК?') +
+    crest(LX, 590, 200, a, teamA) + crest(RX, 590, 200, b, teamB) +
+    text(TX, 615, '? : ?', { size: 76, weight: 800 }) +
+    text(TX, 840, 'Пиши в коментарях', { size: 60, weight: 800 }) +
+    `<rect x="70" y="940" width="860" height="400" rx="36" fill="${C.gold}"/>` +
+    text(TX, 1030, 'Вгадуй рахунки', { size: 50, weight: 800, color: '#0b3d24' }) +
+    text(TX, 1095, 'й змагайся з друзями', { size: 50, weight: 800, color: '#0b3d24' }) +
+    text(TX, 1185, 'Telegram-канал', { size: 34, weight: 700, color: '#0b3d24' }) +
+    text(TX, 1275, `@${channel}`, { size: 66, weight: 800, color: '#0b3d24' });
+
+  return Promise.all([first, second, third, fourth].map((body, i, all) => toPng(slide(i, all.length, body))));
+}
