@@ -65,10 +65,13 @@ async function request(path, cacheTime = CACHE_TIME, retry = true) {
     return cached.data;
   }
 
-  const response = await fetch(API_URL + path, {
-    headers: { 'X-Auth-Token': process.env.FOOTBALL_API_KEY },
-    signal: AbortSignal.timeout(20000), // завислий запит не блокуватиме сповіщення
-  });
+  // Зазвичай відповідь приходить за 1–2 с. Завис чи обірвався зв'язок — одразу пробуємо ще раз
+  const load = () =>
+    fetch(API_URL + path, {
+      headers: { 'X-Auth-Token': process.env.FOOTBALL_API_KEY },
+      signal: AbortSignal.timeout(10000), // завислий запит не блокуватиме сповіщення
+    });
+  const response = await load().catch(load);
 
   if (response.status === 429) {
     // API підказує, через скільки секунд ліміт оновиться — чекаємо і пробуємо ще раз

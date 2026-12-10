@@ -38,10 +38,21 @@ export const isOwner = (userId) => Boolean(userId) && userId === ownerId();
 
 // ---------- ⚠️ Помилки ----------
 
+// Разовий збій зв'язку минає сам за хвилину — власника турбуємо, лише якщо та сама помилка
+// повторилась тричі за 10 хвилин. Решта помилок — одразу
+const NETWORK = /aborted due to timeout|fetch failed|terminated|ECONNRESET|ETIMEDOUT|EAI_AGAIN|Помилка API: 5\d\d/;
+export function worthAlert(text, key, hits, now = Date.now()) {
+  if (!NETWORK.test(text)) return true;
+  const recent = [...(hits.get(key) || []).filter((t) => now - t < 10 * MINUTE), now];
+  hits.set(key, recent);
+  return recent.length >= 3;
+}
+
 export function startAlerts(bot) {
   const original = console.error.bind(console);
   const pending = new Map(); // ключ → { text, count }
   const lastSent = new Map(); // ключ → коли надсилали
+  const networkHits = new Map(); // ключ → коли траплялися збої зв'язку
 
   console.error = (...args) => {
     original(...args);
@@ -52,6 +63,7 @@ export function startAlerts(bot) {
         .slice(0, 400);
       if (IGNORE.some((re) => re.test(text))) return;
       const key = text.replace(/\d+/g, '#').slice(0, 80); // «не вдалося для 123» і «для 456» — одна помилка
+      if (!worthAlert(text, key, networkHits)) return;
       const item = pending.get(key) || { text, count: 0 };
       item.count++;
       pending.set(key, item);

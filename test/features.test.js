@@ -148,3 +148,12 @@ test('TikTok: результати вчора, вікторина, бомбар�
   const top = pickTopScorers([{ goals: 7, assists: null, n: 'a' }, { goals: 7, assists: 2, n: 'b' }, { goals: 12, n: 'c' }]);
   assert.deepEqual(top.map((s) => s.n), ['c', 'b', 'a']);
 });
+
+test('Сповіщення: разовий тайм-аут мовчить, повторний — ні', async () => {
+  const { worthAlert } = await import('../owner.js');
+  const hits = new Map();
+  const error = 'Помилка перевірки матчів: The operation was aborted due to timeout';
+  const at = (minutes) => worthAlert(error, 'k', hits, minutes * 60e3);
+  assert.deepEqual([at(0), at(20), at(21), at(22)], [false, false, false, true]);
+  assert.equal(worthAlert('TypeError: x is not a function', 'z', hits), true);
+});
