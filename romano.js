@@ -109,7 +109,7 @@ export async function retell(post, recentTitles = [], api = null) {
       label: `Романо ${post.id}`,
       system: SYSTEM,
       schema: SCHEMA,
-      content: `<already_published>\n${recentTitles.slice(0, 40).join('\n') || '—'}\n</already_published>\n\n<post>\n${post.text}\n</post>`,
+      content: `<already_published>\n${recentTitles.slice(0, 80).join('\n') || '—'}\n</already_published>\n\n<post>\n${post.text}\n</post>`,
     },
     api
   );

@@ -244,3 +244,22 @@ test('Докладний переказ: вигадані числа й цита
   assert.doesNotMatch(storyCaption(item, { paragraphs: ['Клуб сделал уверенный шаг к плей-офф, разгромив соперника со счётом 4:1 в гостях.'] }), /сделал/);
   assert.equal(parseArticle("<p>БОКС Ф'юрі виявився важчим за суперника на вісім кілограмів на зважуванні</p>").paragraphs.length, 0);
 });
+
+test('Повтор, який видно лише після переказу', async () => {
+  const { chooseStory } = await import('../news.js');
+  const vague = { title: 'Екс-ціль Динамо знайшла роботу', link: 'a' };
+  const other = { title: 'Кейн забив', link: 'b' };
+  const stories = {
+    a: { title: 'Роберто Мартінес очолить збірну Катару', lead: 'Л' }, // справжній випадок 10.12.2026
+    b: { title: 'Гаррі Кейн оформив дубль у матчі з Лейпцигом', lead: 'Л' },
+  };
+  const options = { ai: true, pick: async ([item]) => ({ item, meta: {} }), write: async (item) => stories[item.link], find: async () => [] };
+  const state = () => ({ seenTitles: ['Роберто Мартінес усно погодився очолити збірну Катару'], seenNews: [] });
+  const s = state();
+  assert.equal((await chooseStory([vague, other], s, options)).item.link, 'b');
+  assert.deepEqual(s.seenNews, ['a']);
+  // Слова інші, але Claude впізнав подію
+  assert.equal(await chooseStory([other], state(), { ...options, find: async (items) => items }), null);
+  // Переказ не вийшов — новина все одно виходить
+  assert.equal((await chooseStory([other], state(), { ...options, write: async () => null })).story, null);
+});

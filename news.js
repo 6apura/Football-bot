@@ -223,12 +223,12 @@ function titleWords(title) {
   );
 }
 
-export function similarTitles(a, b) {
+export function similarTitles(a, b, share = 0.5, min = 2) {
   const [x, y] = [titleWords(a), titleWords(b)];
   if (!x.size || !y.size) return false;
   let common = 0;
   for (const w of x) if (y.has(w)) common++;
-  return common / Math.min(x.size, y.size) >= 0.5 && common >= 2;
+  return common / Math.min(x.size, y.size) >= share && common >= min;
 }
 
 // Вже опубліковане: за посиланням або схожим заголовком
@@ -236,13 +236,13 @@ const isSeen = (n, state) =>
   (state.seenNews || []).includes(n.link) || (state.seenTitles || []).some((t) => similarTitles(t, n.title));
 
 function remember(state, items) {
-  state.seenNews = [...items.map((n) => n.link), ...(state.seenNews || [])].slice(0, 400);
-  state.seenTitles = [...items.map((n) => n.title), ...(state.seenTitles || [])].slice(0, 150);
+  state.seenNews = [...items.map((n) => n.link).filter(Boolean), ...(state.seenNews || [])].slice(0, 400);
+  state.seenTitles = [...new Set([...items.map((n) => n.title), ...(state.seenTitles || [])])].slice(0, 200);
 }
 
 // Прибирає новини про події, які вже були в каналі, — за змістом, а не за словами заголовка.
 // Повтори запам'ятовуємо за посиланням. Claude недоступний — лишається звичайне порівняння заголовків
-const REPEAT_CHECKS = 60; // запитів на день
+const REPEAT_CHECKS = 100; // запитів на день
 export async function withoutRepeats(items, state, find = findRepeats) {
   if (!items.length || !state.seenTitles?.length) return items;
   const day = kyivDay();
@@ -257,6 +257,26 @@ export async function withoutRepeats(items, state, find = findRepeats) {
     console.error('Перевірка новин на повтори не вийшла:', error.message);
     return items;
   }
+}
+
+// Обирає новину й одразу переказує. Заголовки в стрічках часто без імен («Екс-тренер Португалії знайшов
+// роботу»), і повтор видно лише з тексту — тому готовий переказ звіряємо з опублікованим ще раз.
+// → { item, meta, story } або null, якщо всі варіанти — повтори
+export async function chooseStory(items, state, { pick = firstRich, write = writeStory, find = findRepeats, ai = claudeEnabled(), tries = 4 } = {}) {
+  let rest = [...items];
+  while (rest.length && tries-- > 0) {
+    const { item, meta } = await pick(rest);
+    if (!ai) return { item, meta, story: null };
+    const story = await write(item, meta).catch((error) => (console.error('Переказ новини не вийшов:', error.message), null));
+    if (!story) return { item, meta, story };
+    const draft = { title: story.title, description: story.lead, link: item.link };
+    const obvious = (state.seenTitles || []).some((t) => similarTitles(t, story.title, 0.8, 4));
+    if (!obvious && (await withoutRepeats([draft], state, find)).length) return { item, meta, story };
+    console.log(`♻️ Повтор після переказу: «${story.title}»`);
+    state.seenNews = [item.link, ...(state.seenNews || [])].slice(0, 400);
+    rest = rest.filter((n) => n !== item);
+  }
+  return null;
 }
 
 // Обираємо новини: свіжі (до 6 год), без ставок, ще не опубліковані.
@@ -831,13 +851,8 @@ export function startNews(bot) {
 
   // 📰 Одна новина — один пост: фото статті, заголовок, суть, цитата, «читати далі», підпис.
   // Фото немає — наша картка (для гарячих) або велике прев'ю посилання
-  async function postStory(item, { hot = null, meta = null } = {}, channels = getChannels()) {
+  async function postStory(item, { hot = null, meta = null, story = null } = {}, channels = getChannels()) {
     meta ??= await articleMeta(item.link);
-    // Новини Романо вже переказані, решту переказуємо докладно за текстом статті
-    let story = null;
-    if (claudeEnabled() && !item.retold) {
-      story = await writeStory(item, meta).catch((error) => (console.error('Переказ новини не вийшов:', error.message), null));
-    }
     let photo = meta.image || item.image || null;
     let card = null;
     for (const channel of channels) {
@@ -892,11 +907,12 @@ export function startNews(bot) {
     }
     if (!candidates.length) return false;
     // Лише з тієї половини, чия зараз черга (європейські чи українські)
-    const chosen = await firstRich(candidates.filter((n) => n.ukrainian === candidates[0].ukrainian).slice(0, 6));
-    remember(state, [chosen.item]);
+    const chosen = await chooseStory(candidates.filter((n) => n.ukrainian === candidates[0].ukrainian).slice(0, 6), state);
+    if (!chosen) return false;
+    remember(state, [chosen.story || chosen.item, chosen.item]); // і наш заголовок, і заголовок сайту
     state.lastNewsUa = chosen.item.ukrainian;
     save();
-    await postStory(chosen.item, { meta: chosen.meta }, channels);
+    await postStory(chosen.item, { meta: chosen.meta, story: chosen.story }, channels);
     return true;
   }
 
@@ -911,11 +927,13 @@ export function startNews(bot) {
     hot = hot.slice(0, 5);
     if (claudeEnabled()) hot = await withoutRepeats(hot, state);
     if (!hot.length) return false;
-    const { item: best, meta } = await firstRich(hot);
+    const chosen = await chooseStory(hot, state);
+    if (!chosen) return false;
+    const { item: best, meta, story } = chosen;
     state.lastNewsUa = isUkrainianNews(best); // гаряча новина теж рахується в чергуванні
-    remember(state, [best]); // і в новини години вже не потрапить (з жодного сайту)
+    remember(state, [story || best, best]); // і в новини години вже не потрапить (з жодного сайту)
     save();
-    await postStory(best, { hot: best.hot, meta }, channels);
+    await postStory(best, { hot: best.hot, meta, story }, channels);
     return true;
   }
 
@@ -932,7 +950,7 @@ export function startNews(bot) {
       r.seen = [post.id, ...r.seen].slice(0, 100);
       save();
       if (!story) continue;
-      const item = { title: story.title, description: story.text, link: post.link, time: post.time, retold: true, image: post.image, source: 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
+      const item = { title: story.title, description: story.text, link: post.link, time: post.time, image: post.image, source: 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
       if (isSeen(item, state)) continue; // про це вже писав інший сайт
       remember(state, [item]);
       state.lastNewsUa = isUkrainianNews(item);
