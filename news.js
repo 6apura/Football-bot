@@ -26,6 +26,7 @@ import { ownerId } from './owner.js';
 import { fetchRomano, retell } from './romano.js';
 import { claudeEnabled } from './claude.js';
 import { findRepeats } from './repeats.js';
+import { writeStory } from './story.js';
 import { withTz, cityOf } from './settings.js';
 
 const TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
@@ -358,6 +359,8 @@ export function parseArticle(html, url = '') {
     .filter((p) => p.length > 60 && !/^\d{1,2} \S+ \d{4}/.test(p))
     // Картка автора: «Анастасія Прокопчук Журналістка Всі інсайди…»
     .filter((p) => !/^\S+ \S+ (Журналіст|Редактор|Автор|Кореспондент)(ка)?(\s|$)/.test(p))
+    // Бічна стрічка sportarena («БОКС Ф'юрі виявився…») і реклама азартних ігор
+    .filter((p) => !/^(ФУТБОЛ|БОКС|БАСКЕТБОЛ|ХОКЕЙ|ТЕНІС|АВТОСПОРТ|ЗИМОВІ|ІНШІ ВИДИ СПОРТУ|АВТОРСЬКІ МАТЕРІАЛИ)\s|азартн|КРАІЛ|ПлейСіті|букмекер|Онлайн-медіа|Сайт призначений/.test(p))
     .filter((p) => !/\$\{|\{\{|cookie|підпис|реклам|©|Читайте також|Telegram|ставк|Авторизуйтесь|знайшли помилку|LIVE|&copy;|Усі права|Усі матеріали|При використанні|Будь в курсі|^Джерело:|appeared first|Photo by|Getty Images|Заверш\./i.test(p));
   return { image, description: decode(meta('og:description') || ''), paragraphs };
 }
@@ -384,11 +387,37 @@ function headlineEmoji(item, hot) {
   return UA_NEWS.test(item.title) ? '🇺🇦' : '⚡';
 }
 
+// Текст російською (terrikon віддає його й на українській сторінці) без перекладу не публікуємо
+const isRussian = (s) => /[ыэъё]/i.test(String(s || ''));
+
+// Докладний пост із переказу (story.js): заголовок, суть, факти списком, цитата — скільки влізе в підпис
+export function detailedCaption(item, story, { hot = null, signature = '' } = {}) {
+  const tail =
+    `\n\n<i>${item.credit || 'Фото й джерело'}: <a href="${escape(item.link)}">${escape(item.source || new URL(item.link).hostname)}</a></i>` +
+    (signature ? `\n\n${signature}` : '');
+  const visible = (s) => s.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot);/g, '_').length;
+  let text = `${hot ? '🔥 ' : ''}<b>${escape(story.title)}</b> ${headlineEmoji({ title: story.title }, hot)}\n\n${escape(firstSentences(story.lead, 500))}`;
+  const quote = story.quote ? `\n\n<blockquote>«${escape(story.quote)}»\n— ${escape(story.quoteAuthor)}</blockquote>` : '';
+  const room = () => 1010 - visible(text) - visible(tail);
+  const keepQuote = visible(quote) < room() - 150 ? quote : ''; // довга цитата не має витіснити факти
+  let first = true;
+  for (const fact of story.facts) {
+    const line = `${first ? '\n' : ''}\n▪️ ${escape(fact)}`;
+    if (visible(line) > room() - visible(keepQuote)) continue;
+    text += line;
+    first = false;
+  }
+  return text + keepQuote + tail;
+}
+
+// Запасний варіант без Claude — готові речення статті.
 // Пост у стилі новинного каналу: жирний заголовок, 2–3 речення, цитата, посилання на джерело, підпис.
 // Telegram дозволяє до 1024 символів у підписі до фото — рахуємо видимий текст
 export function storyCaption(item, { hot = null, paragraphs = [], description = '', signature = '' } = {}) {
   // Майже дослівний повтор: схожі слова і схожа довжина (суть статті завжди «про те саме», що й заголовок)
   const nearDup = (a, b) => similarTitles(a, b) && Math.min(a.length, b.length) / Math.max(a.length, b.length) > 0.6;
+  paragraphs = paragraphs.filter((p) => !isRussian(p));
+  if (isRussian(description)) description = '';
   const repeatsTitle = (t) => nearDup(t, item.title);
   const title = `${hot ? '🔥 ' : ''}<b>${escape(item.title)}</b> ${headlineEmoji(item, hot)}`;
   // Суть: найдовший з описів (RSS чи сторінки), або перший абзац статті
@@ -409,11 +438,11 @@ export function storyCaption(item, { hot = null, paragraphs = [], description = 
   let budget = 1000 - visible(title) - visible(tail);
   let body = '';
   if (lead) {
-    // Суть + наступні абзаци статті, поки не набереться 2–3 речення (~450 символів)
-    let text = firstSentences(lead, Math.min(450, budget - 10));
+    // Суть + наступні абзаци статті, поки не набереться 4–5 речень (~600 символів)
+    let text = firstSentences(lead, Math.min(600, budget - 10));
     for (const p of paragraphs) {
-      if (text.length > 280 || isQuote(p) || text.includes(p.slice(0, 40)) || repeatsTitle(p) || nearDup(p, text)) continue;
-      const more = firstSentences(p, Math.min(450, budget - 10) - text.length - 2);
+      if (text.length > 430 || isQuote(p) || text.includes(p.slice(0, 40)) || repeatsTitle(p) || nearDup(p, text)) continue;
+      const more = firstSentences(p, Math.min(600, budget - 10) - text.length - 2);
       if (more.length > 30 && !more.endsWith('…')) text += `\n\n${more}`;
     }
     body += `\n\n${escape(text)}`;
@@ -804,10 +833,16 @@ export function startNews(bot) {
   // Фото немає — наша картка (для гарячих) або велике прев'ю посилання
   async function postStory(item, { hot = null, meta = null } = {}, channels = getChannels()) {
     meta ??= await articleMeta(item.link);
+    // Новини Романо вже переказані, решту переказуємо докладно за текстом статті
+    let story = null;
+    if (claudeEnabled() && !item.retold) {
+      story = await writeStory(item, meta).catch((error) => (console.error('Переказ новини не вийшов:', error.message), null));
+    }
     let photo = meta.image || item.image || null;
     let card = null;
     for (const channel of channels) {
-      const caption = storyCaption(item, { hot, ...meta, signature: signature(channel) });
+      const options = { hot, signature: signature(channel) };
+      const caption = story ? detailedCaption(item, story, options) : storyCaption(item, { ...meta, ...options });
       try {
         if (photo) {
           try {
@@ -823,8 +858,8 @@ export function startNews(bot) {
         }
         if (hot) {
           card ??= await renderHotCard({
-            title: item.title,
-            description: item.description,
+            title: story?.title || item.title,
+            description: story?.lead || item.description,
             tag: hot.tag,
             time: new Date(item.time).toLocaleTimeString('uk-UA', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }),
             source: item.source,
@@ -897,7 +932,7 @@ export function startNews(bot) {
       r.seen = [post.id, ...r.seen].slice(0, 100);
       save();
       if (!story) continue;
-      const item = { title: story.title, description: story.text, link: post.link, time: post.time, image: post.image, source: 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
+      const item = { title: story.title, description: story.text, link: post.link, time: post.time, retold: true, image: post.image, source: 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
       if (isSeen(item, state)) continue; // про це вже писав інший сайт
       remember(state, [item]);
       state.lastNewsUa = isUkrainianNews(item);

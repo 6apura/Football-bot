@@ -214,3 +214,33 @@ test('Повтори новин за змістом', async () => {
   const failing = async () => { throw new Error('немає балансу'); };
   assert.equal((await withoutRepeats(items, state, failing)).length, 2); // збій не зупиняє новини
 });
+
+test('Докладний переказ: вигадані числа й цитати відкидаємо', async () => {
+  const { writeStory } = await import('../story.js');
+  const { detailedCaption, storyCaption, parseArticle } = await import('../news.js');
+  const api = (answer, stop_reason = 'end_turn') => ({
+    beta: { messages: { create: async () => ({ stop_reason, model: 'm', content: [{ type: 'text', text: JSON.stringify(answer) }] }) } },
+  });
+  const item = { title: 'Екс-форвард Динамо вразив', link: 'https://football.ua/a', source: 'football.ua', description: '' };
+  const meta = { paragraphs: ['Роман Яремчук віддав асист на 48-й хвилині матчу з Целє, який завершився з рахунком 1:1 у Лізі Європи.', '"Ми показали характер і заслужили на це очко", — сказав Яремчук після фінального свистка.'] };
+  const answer = {
+    title: 'Яремчук асистом врятував Олімпіакос від поразки.', lead: 'Матч із Целє завершився 1:1.',
+    facts: ['▪️ Асист — на 48-й хвилині', 'Це його 17-й асист за сезон'], quote: '«Ми показали характер і заслужили на це очко»', quote_author: 'Роман Яремчук',
+  };
+  const story = await writeStory(item, meta, api(answer));
+  assert.equal(story.title, 'Яремчук асистом врятував Олімпіакос від поразки');
+  assert.deepEqual(story.facts, ['Асист — на 48-й хвилині']); // числа 17 у статті немає
+  assert.equal(story.quote, 'Ми показали характер і заслужили на це очко');
+  assert.equal((await writeStory(item, meta, api({ ...answer, quote: 'Я такого ніколи не казав журналістам' }))).quote, '');
+  assert.equal(await writeStory(item, meta, api({ ...answer, lead: 'Рахунок 5:0.' })), null);
+  assert.equal(await writeStory(item, {}, api(answer)), null); // лише заголовок
+
+  const caption = detailedCaption(item, story, { signature: '@x' });
+  assert.match(caption, /▪️ Асист — на 48-й[\s\S]*<blockquote>«Ми показали[\s\S]*— Роман Яремчук<\/blockquote>[\s\S]*football\.ua<\/a>/);
+  const long = { ...story, lead: 'Речення про матч. '.repeat(60), facts: Array(5).fill('ф'.repeat(110)), quote: 'ц'.repeat(220) };
+  assert.ok(detailedCaption(item, long, { signature: '@x' }).replace(/<[^>]+>/g, '').length <= 1024);
+
+  // Без Claude: російський текст і бічну стрічку не публікуємо
+  assert.doesNotMatch(storyCaption(item, { paragraphs: ['Клуб сделал уверенный шаг к плей-офф, разгромив соперника со счётом 4:1 в гостях.'] }), /сделал/);
+  assert.equal(parseArticle("<p>БОКС Ф'юрі виявився важчим за суперника на вісім кілограмів на зважуванні</p>").paragraphs.length, 0);
+});
