@@ -34,6 +34,10 @@ const MORNING_HOUR = 9;
 const NEWS_HOURS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]; // щогодини
 const MAX_BIG_RESULTS = 6; // топ-матчів на день окремими постами (решта — у ранковому підсумку)
 const NEWS_PER_POST = 3;
+const RESULTS_WAIT = 15 * MINUTE; // скільки результат чекає на сусідні матчі
+const TABLES_WITH_SUMMARY = 21; // таблиці турів, зіграних після 21:00, виходять разом з підсумком дня
+const MIN_VOTES = 5; // підсумок опитування — лише якщо голосів хоча б стільки
+const STORY_GAP = 20 * MINUTE; // щонайменше стільки між новиною і гарячою новиною
 const MAX_POLLS = 6; // опитувань «хто переможе?» на день
 const SUMMARY = { hour: 23, minute: 30 }; // підсумок дня
 const MATCH_OF_DAY = { hour: 10, minute: 30 };
@@ -148,10 +152,21 @@ const decode = (s) =>
     .replace(/&amp;/g, '&')
     .trim();
 
+// Заголовок без «ФОТО.» і «(ВІДЕО)», а прізвища — не ВЕЛИКИМИ («Олег ФЕДОРЧУК» → «Олег Федорчук»)
+const KEEP_CAPS = new Set(['УЄФА', 'ФІФА', 'КОНКАКАФ', 'КОНМЕБОЛ']);
+export function cleanTitle(title) {
+  return title
+    .replace(/^((фото|відео)[.:]\s*)+/i, '')
+    .replace(/\s*\((фото|відео)\)\s*$/i, '')
+    .replace(/(?<=(?:^|[\s«"])[А-ЯІЇЄҐ][а-яіїєґ'’]+\s)[А-ЯІЇЄҐ][А-ЯІЇЄҐ'’-]{3,}(?=[\s:,.!?»"]|$)/g, (word) =>
+      KEEP_CAPS.has(word) ? word : word.split('-').map((part) => part.slice(0, 1) + part.slice(1).toLowerCase()).join('-')
+    );
+}
+
 export function parseRss(xml, source = '') {
   const tag = (item, t) => decode((item.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`)) || [])[1]);
   return [...xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/g)].map(([, item]) => ({
-    title: tag(item, 'title').replace(/\s*\((фото|відео)\)\s*$/i, ''),
+    title: cleanTitle(tag(item, 'title')),
     link: tag(item, 'link'),
     time: parseDate(tag(item, 'pubDate')),
     // WordPress дописує в кінець «The post … appeared first on …»
@@ -306,7 +321,9 @@ export function parseArticle(html, url = '') {
     // football24 вставляє табло матчу просто в абзац: «Арсенал 2 - 4 Заверш. … Огляд матчу Текст»
     .map(([, p]) => clean(p).replace(/^.*?Заверш\..*?Огляд матчу\s*/, '').replace(/ ([.,])/g, '$1'))
     .filter((p) => p.length > 60 && !/^\d{1,2} \S+ \d{4}/.test(p))
-    .filter((p) => !/\$\{|\{\{|cookie|підпис|реклам|©|Читайте також|Telegram|ставк|Авторизуйтесь|знайшли помилку|LIVE|&copy;|Усі права|Усі матеріали|При використанні|Будь в курсі|Журналіст |^Джерело:|appeared first|Photo by|Getty Images|Заверш\./i.test(p));
+    // Картка автора: «Анастасія Прокопчук Журналістка Всі інсайди…»
+    .filter((p) => !/^\S+ \S+ (Журналіст|Редактор|Автор|Кореспондент)(ка)?(\s|$)/.test(p))
+    .filter((p) => !/\$\{|\{\{|cookie|підпис|реклам|©|Читайте також|Telegram|ставк|Авторизуйтесь|знайшли помилку|LIVE|&copy;|Усі права|Усі матеріали|При використанні|Будь в курсі|^Джерело:|appeared first|Photo by|Getty Images|Заверш\./i.test(p));
   return { image, description: decode(meta('og:description') || ''), paragraphs };
 }
 
@@ -332,7 +349,7 @@ function headlineEmoji(item, hot) {
   return UA_NEWS.test(item.title) ? '🇺🇦' : '⚡';
 }
 
-// Пост у стилі новинного каналу: жирний заголовок, 2–3 речення, цитата, «читати далі», підпис.
+// Пост у стилі новинного каналу: жирний заголовок, 2–3 речення, цитата, посилання на джерело, підпис.
 // Telegram дозволяє до 1024 символів у підписі до фото — рахуємо видимий текст
 export function storyCaption(item, { hot = null, paragraphs = [], description = '', signature = '' } = {}) {
   // Майже дослівний повтор: схожі слова і схожа довжина (суть статті завжди «про те саме», що й заголовок)
@@ -351,8 +368,7 @@ export function storyCaption(item, { hot = null, paragraphs = [], description = 
     /["»”],?\s*[—–-]\s*(сказав|заявив|зазначив|додав|розповів|наголосив|підсумував|відзначив|поділився|пояснив)/i.test(p);
   const quote = paragraphs.find((p) => isQuote(p) && !lead.includes(p.slice(0, 40)));
   const tail =
-    `\n\n➡️ <a href="${escape(item.link)}">ЧИТАТИ ДАЛІ</a>\n` +
-    `<i>Фото й джерело: ${escape(item.source || new URL(item.link).hostname)}</i>` +
+    `\n\n<i>Фото й джерело: <a href="${escape(item.link)}">${escape(item.source || new URL(item.link).hostname)}</a></i>` +
     (signature ? `\n\n${signature}` : '');
   const visible = (s) => s.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot);/g, '_').length;
   let budget = 1000 - visible(title) - visible(tail);
@@ -458,6 +474,23 @@ async function tryEvents(m) {
 
 // ---------- Публікація ----------
 
+// Чи є в новині що читати: фото і хоча б ~180 символів тексту. Пост з одного речення
+// («Скандальний легіонер залишив клуб» без імені) — крайній випадок
+export const isRich = (item, meta) =>
+  Boolean(meta.image || item.image) &&
+  Math.max(item.description?.length || 0, (meta.description || '').length, (meta.paragraphs || []).join(' ').length) >= 180;
+
+// Перша змістовна новина зі списку; немає — перша з фото; немає — просто перша
+async function firstRich(items) {
+  let backup = null;
+  for (const item of items) {
+    const meta = await articleMeta(item.link);
+    if (isRich(item, meta)) return { item, meta };
+    if (!backup || (!(backup.meta.image || backup.item.image) && (meta.image || item.image))) backup = { item, meta };
+  }
+  return backup;
+}
+
 export function startNews(bot) {
   // Канал видалив бота або забрав права — більше туди не пишемо
   function handleError(channel, error) {
@@ -486,11 +519,14 @@ export function startNews(bot) {
   }
   const tableButton = (m) => (TABLE_LEAGUES.has(m.competition?.code) ? [['📊 Таблиця', `table_${m.competition.code}`]] : []);
 
+  // Підпис може бути функцією від каналу (наприклад, відсоток вгаданих — у кожного каналу свій)
+  const captionFor = (caption, channel) => (typeof caption === 'function' ? caption(channel) : caption);
+
   async function postPhoto(png, caption, channels = getChannels(), reply_markup = buttons()) {
     let photo = new InputFile(png, 'post.png');
     for (const channel of channels) {
       try {
-        const message = await bot.api.sendPhoto(channel.id, photo, { caption, parse_mode: 'HTML', reply_markup });
+        const message = await bot.api.sendPhoto(channel.id, photo, { caption: captionFor(caption, channel), parse_mode: 'HTML', reply_markup });
         photo = message.photo.at(-1).file_id;
       } catch (error) {
         handleError(channel, error);
@@ -501,13 +537,13 @@ export function startNews(bot) {
   // Альбом з кількох карток, підпис — під першою
   async function postAlbum(pngs, caption, channels = getChannels()) {
     if (pngs.length === 1) return postPhoto(pngs[0], caption, channels);
-    const build = (sources) =>
-      sources.map((src, i) => InputMediaBuilder.photo(src, i === 0 ? { caption, parse_mode: 'HTML' } : {}));
-    let media = build(pngs.map((png, i) => new InputFile(png, `card${i}.png`)));
+    const build = (sources, channel) =>
+      sources.map((src, i) => InputMediaBuilder.photo(src, i === 0 ? { caption: captionFor(caption, channel), parse_mode: 'HTML' } : {}));
+    let sources = pngs.map((png, i) => new InputFile(png, `card${i}.png`));
     for (const channel of channels) {
       try {
-        const messages = await bot.api.sendMediaGroup(channel.id, media);
-        media = build(messages.map((m) => m.photo.at(-1).file_id));
+        const messages = await bot.api.sendMediaGroup(channel.id, build(sources, channel));
+        sources = messages.map((m) => m.photo.at(-1).file_id);
       } catch (error) {
         handleError(channel, error);
       }
@@ -581,6 +617,37 @@ export function startNews(bot) {
     );
   }
 
+  // «🗳 Вгадали 64% з вас» — якщо в каналі було опитування і проголосувало досить людей
+  const pollNote = (m, channel) => {
+    const r = newsState().polls?.[m.id]?.votes?.[channel.id];
+    return r ? `🗳 Вгадали <b>${r.pct}%</b> з вас (${plural(r.total, ['голос', 'голоси', 'голосів'])})` : '';
+  };
+
+  // 🏁 Кілька топ-матчів завершились майже разом — один пост-альбом замість окремих
+  async function postResults(list) {
+    if (list.length === 1) return postResult(list[0]);
+    const cards = [];
+    for (const m of list) {
+      const { fixture, events } = await tryEvents(m);
+      const ua = events.filter((e) => isGoal(e) && e.detail !== 'Own Goal' && UA_PLAYERS.test(e.player?.name || ''));
+      cards.push({ m, ua, png: await withTz(TZ, () => renderMatchCard({ match: m, fixture, events })) });
+    }
+    const hasUa = cards.some(({ m, ua }) => ua.length || isUkrainianClub(m.homeTeam) || isUkrainianClub(m.awayTeam));
+    const caption = (channel) =>
+      `🏁 <b>Результати топ-матчів</b>\n\n` +
+      cards
+        .map(({ m, ua }) =>
+          [
+            `<b>${escape(scoreLine(m))}</b>`,
+            ua.length && `🇺🇦 Гол українця: ${ua.map((e) => `${minute(e)} ${escape(e.player.name)}`).join(', ')}`,
+            pollNote(m, channel),
+          ].filter(Boolean).join('\n')
+        )
+        .join('\n\n') +
+      `\n\n#результати${hasUa ? ' #українці' : ''}`;
+    await postAlbum(cards.map((c) => c.png), caption);
+  }
+
   // 🏁 Топ-матч щойно завершився
   async function postResult(m) {
     const { fixture, events } = await tryEvents(m);
@@ -590,7 +657,8 @@ export function startNews(bot) {
     if (uaGoals.length) caption += `\n\n🇺🇦 Гол українця: ${uaGoals.map((e) => `${minute(e)} ${escape(e.player.name)}`).join(', ')}`;
     const tags = ['#результати'];
     if (uaGoals.length || isUkrainianClub(m.homeTeam) || isUkrainianClub(m.awayTeam)) tags.push('#українці');
-    await postPhoto(png, `${caption}\n\n${tags.join(' ')}`, undefined, buttons(tableButton(m)));
+    const withPoll = (channel) => [caption, pollNote(m, channel), tags.join(' ')].filter(Boolean).join('\n\n');
+    await postPhoto(png, withPoll, undefined, buttons(tableButton(m)));
   }
 
   // 📊 Тур зіграно — таблиця
@@ -657,6 +725,18 @@ export function startNews(bot) {
     }
   }
 
+  // Кнопка «Поділитися»: відкриває вибір чату з посиланням на цей самий пост.
+  // Номер поста відомий лише після публікації, тому додаємо кнопку окремим запитом
+  async function addShareButton(channel, message) {
+    if (!channel.username || !message?.message_id) return;
+    const post = `https://t.me/${channel.username}/${message.message_id}`;
+    await bot.api
+      .editMessageReplyMarkup(channel.id, message.message_id, {
+        reply_markup: new InlineKeyboard().url('📤 Поділитися з другом', `https://t.me/share/url?url=${encodeURIComponent(post)}`),
+      })
+      .catch((error) => console.error('Кнопка «Поділитися» не додалась:', error.description || error.message));
+  }
+
   // 📰 Одна новина — один пост: фото статті, заголовок, суть, цитата, «читати далі», підпис.
   // Фото немає — наша картка (для гарячих) або велике прев'ю посилання
   async function postStory(item, { hot = null, meta = null } = {}, channels = getChannels()) {
@@ -670,6 +750,7 @@ export function startNews(bot) {
           try {
             const message = await sendStoryPhoto(channel.id, photo, caption);
             photo = message.photo.at(-1).file_id; // далі — без повторного завантаження
+            await addShareButton(channel, message);
             continue;
           } catch (error) {
             if (error.error_code === 403 || /chat not found|not enough rights|kicked/i.test(error.description || '')) throw error;
@@ -688,11 +769,13 @@ export function startNews(bot) {
           });
           const message = await bot.api.sendPhoto(channel.id, typeof card === 'string' ? card : new InputFile(card, 'hot.png'), { caption, parse_mode: 'HTML' });
           card = message.photo.at(-1).file_id;
+          await addShareButton(channel, message);
         } else {
-          await bot.api.sendMessage(channel.id, caption, {
+          const message = await bot.api.sendMessage(channel.id, caption, {
             parse_mode: 'HTML',
             link_preview_options: { url: item.link, prefer_large_media: true, show_above_text: true },
           });
+          await addShareButton(channel, message);
         }
       } catch (error) {
         handleError(channel, error);
@@ -702,17 +785,10 @@ export function startNews(bot) {
 
   // 📰 Новина години: найважливіша свіжа, бажано з фото
   async function postNews(state, channels) {
-    const candidates = pickNews(await fetchNews(), state, Date.now(), 4);
+    const candidates = pickNews(await fetchNews(), state, Date.now(), 12);
     if (!candidates.length) return false;
-    let chosen = null;
-    for (const item of candidates) {
-      const meta = await articleMeta(item.link);
-      if (meta.image || item.image) {
-        chosen = { item, meta };
-        break;
-      }
-      chosen ??= { item, meta };
-    }
+    // Лише з тієї половини, чия зараз черга (європейські чи українські)
+    const chosen = await firstRich(candidates.filter((n) => n.ukrainian === candidates[0].ukrainian).slice(0, 6));
     remember(state, [chosen.item]);
     state.lastNewsUa = chosen.item.ukrainian;
     save();
@@ -723,16 +799,17 @@ export function startNews(bot) {
   // 🔥 Найгарячіша свіжа новина окремим постом. maxAge — наскільки старою може бути
   async function postHot(state, channels, maxAge = HOUR) {
     const now = Date.now();
-    const best = (await fetchNews())
+    const hot = (await fetchNews())
       .filter((n) => n.title && n.link && now - n.time < maxAge && !isSeen(n, state))
       .map((n) => ({ ...n, hot: hotInfo(n) }))
       .filter((n) => n.hot)
-      .sort((a, b) => b.hot.score - a.hot.score || b.time - a.time)[0];
-    if (!best) return false;
+      .sort((a, b) => b.hot.score - a.hot.score || b.time - a.time);
+    if (!hot.length) return false;
+    const { item: best, meta } = await firstRich(hot.slice(0, 5));
     state.lastNewsUa = isUkrainianNews(best); // гаряча новина теж рахується в чергуванні
     remember(state, [best]); // і в новини години вже не потрапить (з жодного сайту)
     save();
-    await postStory(best, { hot: best.hot }, channels);
+    await postStory(best, { hot: best.hot, meta }, channels);
     return true;
   }
 
@@ -762,23 +839,18 @@ export function startNews(bot) {
     state.polls[m.id] = { msgs, time: Date.now() };
   }
 
-  // Після свистка: закриваємо опитування і пишемо, скільки підписників вгадали
+  // Після свистка: закриваємо опитування й запам'ятовуємо, скільки вгадали, — це піде в пост з результатом
   async function closePoll(m, poll) {
     const home = m.score.fullTime.home ?? 0;
     const away = m.score.fullTime.away ?? 0;
     const correct = home > away ? 0 : home === away ? 1 : 2;
-    const outcome = correct === 1 ? 'нічия' : `перемога ${name(correct === 0 ? m.homeTeam : m.awayTeam)}`;
+    poll.votes = {};
     for (const [channelId, messageId] of Object.entries(poll.msgs)) {
       try {
         const result = await bot.api.stopPoll(Number(channelId), messageId);
         const total = result.total_voter_count;
-        if (!total) continue;
-        const pct = Math.round((result.options[correct].voter_count / total) * 100);
-        await bot.api.sendMessage(
-          Number(channelId),
-          `🗳 <b>${escape(scoreLine(m))}</b> — ${escape(outcome)}.\nВгадали <b>${pct}%</b> з вас (${plural(total, ['голос', 'голоси', 'голосів'])})`,
-          { parse_mode: 'HTML', reply_parameters: { message_id: messageId, allow_sending_without_reply: true } }
-        );
+        if (total < MIN_VOTES) continue; // «100% з вас (1 голос)» виглядає сумно
+        poll.votes[channelId] = { total, pct: Math.round((result.options[correct].voter_count / total) * 100) };
       } catch (error) {
         console.error('Опитування не закрилось:', error.description || error.message);
       }
@@ -786,7 +858,7 @@ export function startNews(bot) {
   }
 
   // 🌙 Підсумок дня: найрезультативніший матч, найбільша перемога, сенсація
-  async function postDaySummary(channels) {
+  async function postDaySummary(channels, tables = []) {
     const today = kyivDay();
     const finished = (await getMatchesAround()).filter(
       (m) => OUR_LEAGUES.has(m.competition?.code) && m.status === 'FINISHED' && kyivDay(m.utcDate) === today
@@ -826,8 +898,15 @@ export function startNews(bot) {
     for (const [title, m, note] of sections.filter(([t]) => t !== 'УКРАЇНСЬКІ КЛУБИ')) {
       caption += `\n${title === 'СЕНСАЦІЯ ДНЯ' ? '😱' : title === 'НАЙБІЛЬША ПЕРЕМОГА' ? '💪' : '🔥'} ${escape(scoreLine(m))} — ${escape(note)}`;
     }
-    caption += '\n\n#підсумки';
-    await postPhoto(png, caption, channels);
+    const pngs = [png];
+    for (const [code, matchday] of tables.slice(0, 9)) {
+      const table = await getStandings(code).catch(() => []);
+      if (!table.length) continue;
+      pngs.push(await renderStandingsCard({ leagueName: LEAGUES[code], code, table }));
+      caption += `${pngs.length === 2 ? '\n' : ''}\n📊 ${escape(cleanLeague(code).split('—').pop().trim())}, ${matchday}-й тур: лідер — ${escape(name(table[0].team))}, ${points(table[0].points)}`;
+    }
+    caption += `\n\n#підсумки${pngs.length > 1 ? ' #таблиця' : ''}`;
+    await postAlbum(pngs, caption, channels); // одна картинка — звичайний пост із кнопками
     return true;
   }
 
@@ -938,14 +1017,15 @@ export function startNews(bot) {
 
       // 🏁 Результати топ-матчів
       if (state.bigDay !== today) [state.bigDay, state.bigCount] = [today, 0];
+      state.finished ??= {};
       for (const m of matches) {
         if (m.status !== 'FINISHED' || state.results[m.id]) continue;
         state.results[m.id] = now;
         const fresh = now - Date.parse(m.utcDate) < 4 * HOUR; // після перезапуску старе не постимо
         if (!channels.length || !fresh || !awake(hour) || !isBigMatch(m) || state.bigCount >= MAX_BIG_RESULTS) continue;
         state.bigCount++;
+        state.finished[m.id] = now; // у чергу: опублікуємо разом з іншими, що ось-ось завершаться
         save();
-        await postResult(m);
       }
 
       // 🗳 Опитування за ~годину до топ-матчу; після свистка — скільки вгадали
@@ -967,6 +1047,20 @@ export function startNews(bot) {
         state.pollCount++;
         await postPoll(m, state);
         save();
+      }
+
+      // 🏁 Публікуємо чергу, коли інші топ-матчі вже не на останніх хвилинах (або чекаємо понад 15 хв)
+      const queue = Object.entries(state.finished);
+      if (queue.length) {
+        const others = matches.some((m) => isBigMatch(m) && isLive(m) && now - Date.parse(m.utcDate) > 85 * MINUTE);
+        if (!others || now - Math.min(...queue.map(([, t]) => t)) >= RESULTS_WAIT) {
+          const list = queue.map(([id]) => matches.find((m) => String(m.id) === id)).filter((m) => m?.status === 'FINISHED');
+          // Застаріла копія даних може на мить «повернути» матч у live — такі лишаємо в черзі (до години)
+          const done = new Set(list.map((m) => String(m.id)));
+          state.finished = Object.fromEntries(queue.filter(([id, t]) => !done.has(id) && now - t < HOUR));
+          save();
+          if (list.length && channels.length) await postResults(list);
+        }
       }
       for (const [id, p] of Object.entries(state.polls)) if (now - p.time > 48 * HOUR) delete state.polls[id];
       save();
@@ -1031,7 +1125,17 @@ export function startNews(bot) {
           // Старі тури і тури, зіграні до появи каналу, просто позначаємо
           const lastKickoff = Math.max(...round.filter((m) => m.status === 'FINISHED').map((m) => Date.parse(m.utcDate)));
           if (!channels.length || now - lastKickoff > 14 * HOUR) continue;
-          await postTable(code, matchday);
+          if (hour >= TABLES_WITH_SUMMARY && state.summaryDay !== today) {
+            (state.tableQueue ??= []).push([code, matchday]);
+            save();
+          } else await postTable(code, matchday);
+        }
+        // Підсумок дня чомусь не вийшов (наприклад, бот перезапускався) — таблиці не губимо
+        if (state.tableQueue?.length && (hour < TABLES_WITH_SUMMARY || state.summaryDay === today)) {
+          const rest = state.tableQueue;
+          state.tableQueue = [];
+          save();
+          for (const [code, matchday] of channels.length ? rest : []) await postTable(code, matchday);
         }
       }
 
@@ -1059,6 +1163,7 @@ export function startNews(bot) {
         channels.length && awake(hour) && hour !== 0 &&
         state.hotCount < HOT_PER_DAY &&
         now - (state.lastHot || 0) > HOT_GAP &&
+        now - (state.lastNews || 0) > STORY_GAP &&
         now - (state.hotCheck || 0) > 10 * MINUTE
       ) {
         state.hotCheck = now;
@@ -1072,13 +1177,15 @@ export function startNews(bot) {
       if (channels.length && hour === SUMMARY.hour && minuteNow >= SUMMARY.minute && state.summaryDay !== today) {
         state.summaryDay = today;
         save();
-        await postDaySummary(channels);
+        // Таблиці з черги йдуть альбомом; якщо підсумку немає (мало матчів), вийдуть окремо наступної перевірки
+        if (await postDaySummary(channels, state.tableQueue || [])) state.tableQueue = [];
       }
 
       // 📰 Новини за розкладом
       const slot = `${today}:${hour}`;
-      if (channels.length && NEWS_HOURS.includes(hour) && state.newsSlot !== slot) {
+      if (channels.length && NEWS_HOURS.includes(hour) && state.newsSlot !== slot && Date.now() - (state.lastHot || 0) > STORY_GAP) {
         state.newsSlot = slot;
+        state.lastNews = Date.now();
         save();
         await postNews(state, channels);
       }

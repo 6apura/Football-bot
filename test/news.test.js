@@ -78,7 +78,7 @@ test('Гарячі новини: лише події з українцями ч�
   assert.equal(hot('Мбаппе травмувався: варіанти ставок на матч'), null, 'ставки');
 });
 
-test('Пост-новина: заголовок, суть без сміття, цитата окремо, «читати далі» і підпис', async () => {
+test('Пост-новина: заголовок, суть без сміття, цитата окремо, джерело і підпис', async () => {
   const { parseArticle, storyCaption } = await import('../news.js');
   const html = `<meta property="og:image" content="/i/news/570x380/1.jpg" />
     <p>Залишилось \${ModComment.MaxLength} символів, бо це шаблон коментарів сайту</p>
@@ -97,7 +97,7 @@ test('Пост-новина: заголовок, суть без сміття, �
   assert.match(caption, /^<b>Ярмолюк допоміг Брентфорду обіграти Челсі<\/b> 💪/);
   assert.match(caption, /провів повний матч/);
   assert.match(caption, /<blockquote>"Це був важкий матч.*"<\/blockquote>/);
-  assert.match(caption, /ЧИТАТИ ДАЛІ<\/a>/);
+  assert.match(caption, /джерело: <a href="https:\/\/football\.ua\/a\.html">football\.ua<\/a>/);
   assert.match(caption, /⚽ <b>Третій тайм<\/b>$/);
   assert.doesNotMatch(caption, /ModComment|Інша новина/);
   assert.ok(caption.replace(/<[^>]+>/g, '').length <= 1024);
@@ -136,4 +136,22 @@ test('Стаття football24: без табло матчу й підпису ф
   const { paragraphs } = parseArticle(`<p>Арсенал 2 - 4 Заверш. Реал Мадрид Едегор 13’ Мбаппе 2’, 19’ Огляд матчу Реал переграв Арсенал у результативному виїзному матчі – дубль забив Мбаппе.</p>
     <p>Кіліан Мбаппе та Габріел у матчі Ліги чемпіонів / Photo by Adrian DENNIS / AFP via Getty Images</p>`);
   assert.deepEqual(paragraphs, ['Реал переграв Арсенал у результативному виїзному матчі – дубль забив Мбаппе.']);
+});
+
+test('Заголовок: без «ФОТО.», прізвища не великими, абревіатури цілі', async () => {
+  const { cleanTitle } = await import('../news.js');
+  assert.equal(cleanTitle('ФОТО. Кров та заміна: гравець отримав травму'), 'Кров та заміна: гравець отримав травму');
+  assert.equal(cleanTitle('Олег ФЕДОРЧУК: «У Шахтаря не більше 20%»'), 'Олег Федорчук: «У Шахтаря не більше 20%»');
+  assert.equal(cleanTitle('Тьєррі АНРІ-СМІТ розніс Арсенал'), 'Тьєррі Анрі-Сміт розніс Арсенал');
+  assert.equal(cleanTitle('Президент УЄФА зробив заяву про ПСЖ'), 'Президент УЄФА зробив заяву про ПСЖ');
+});
+
+test('Змістовність і картка автора', async () => {
+  const { isRich, parseArticle } = await import('../news.js');
+  assert.ok(!isRich({ image: 'x', description: 'Одне речення' }, {}));
+  assert.ok(isRich({ image: 'x' }, { paragraphs: ['а'.repeat(200)] }));
+  assert.ok(!isRich({}, { paragraphs: ['а'.repeat(200)] }), 'без фото');
+  const { paragraphs } = parseArticle('<p>Анастасія Прокопчук Журналістка Всі інсайди про зірок збірної України.</p><p>Журналіст Ніколо Скіра повідомив, що форвард продовжить контракт із клубом.</p>');
+  assert.equal(paragraphs.length, 1);
+  assert.match(paragraphs[0], /^Журналіст Ніколо/);
 });
