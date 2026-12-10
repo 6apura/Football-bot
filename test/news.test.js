@@ -192,3 +192,25 @@ test('Новини: літери з наголосами в RSS', () => {
   const item = (t) => `<item><title>${t}</title><link>https://a.b/1</link></item>`;
   assert.equal(parseRss(item('Вечір Solid&amp;agrave;ria, Fern&aacute;ndez'))[0].title, 'Вечір Solidària, Fernández');
 });
+
+test('Повтори новин за змістом', async () => {
+  const { findRepeats } = await import('../repeats.js');
+  const { withoutRepeats } = await import('../news.js');
+  const items = [{ title: 'Гомес і Мбаппе — в команді тижня ЛЧ', link: 'a' }, { title: 'Кейн травмувався', link: 'b' }];
+  const published = ['Лідер Шахтаря у символічній збірній туру ЛЧ'];
+  let request;
+  const api = (repeats, stop_reason = 'end_turn') => ({
+    beta: { messages: { create: async (r) => ((request = r), { stop_reason, model: 'm', content: [{ type: 'text', text: JSON.stringify({ repeats }) }] }) } },
+  });
+  // Неіснуючі номери ігноруємо
+  const found = await findRepeats(items, published, api([{ candidate: 1, published: 1 }, { candidate: 2, published: 9 }, { candidate: 7, published: 1 }]));
+  assert.deepEqual(found.map((n) => n.link), ['a']);
+  assert.match(request.messages[0].content, /1\. Лідер Шахтаря[\s\S]*2\. Кейн/);
+  assert.deepEqual(await findRepeats(items, published, api([], 'refusal')), []);
+
+  const state = { seenTitles: published, seenNews: ['old'] };
+  assert.deepEqual((await withoutRepeats(items, state, async () => [items[0]])).map((n) => n.link), ['b']);
+  assert.deepEqual(state.seenNews, ['a', 'old']); // повтор більше не розглядаємо
+  const failing = async () => { throw new Error('немає балансу'); };
+  assert.equal((await withoutRepeats(items, state, failing)).length, 2); // збій не зупиняє новини
+});

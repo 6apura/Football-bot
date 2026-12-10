@@ -3,14 +3,10 @@
 //
 // Переказує Claude API. Без ANTHROPIC_API_KEY модуль просто вимкнений.
 
-import Anthropic from '@anthropic-ai/sdk';
+import { askClaude } from './claude.js';
 
 const CHANNEL = 'fabrizioromanotg';
-const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
 export const ROMANO_TAGS = ['ТРАНСФЕР', 'КОНТРАКТ', 'ТРЕНЕР', 'ТРАВМА', 'НАГОРОДА', 'РЕКОРД', "КАР'ЄРА", 'ДИСКВАЛІФІКАЦІЯ', 'НОВИНА'];
-
-let client = null;
-export const romanoEnabled = () => Boolean(process.env.ANTHROPIC_API_KEY);
 
 // ---------- Пости каналу ----------
 
@@ -108,28 +104,15 @@ const SCHEMA = {
 
 // → { tag, title, text, player } або null, якщо публікувати не варто
 export async function retell(post, recentTitles = [], api = null) {
-  api ??= client ??= new Anthropic({ timeout: 60_000 });
-  const response = await api.beta.messages.create({
-    model: MODEL,
-    max_tokens: 4000,
-    // Відмову моделі сервер сам повторить на іншій (Haiku такого параметра не має)
-    ...(MODEL.includes('haiku') ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' }),
-    output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
-    system: SYSTEM,
-    messages: [
-      {
-        role: 'user',
-        content: `<already_published>\n${recentTitles.slice(0, 40).join('\n') || '—'}\n</already_published>\n\n<post>\n${post.text}\n</post>`,
-      },
-    ],
-  });
-  if (response.stop_reason !== 'end_turn') {
-    console.log(`📡 Романо ${post.id}: переказу немає (${response.stop_reason})`);
-    return null;
-  }
-  const { input_tokens, output_tokens } = response.usage || {};
-  console.log(`📡 Романо ${post.id}: ${response.model}, токенів ${input_tokens} + ${output_tokens}`);
-  const result = JSON.parse(response.content.filter((b) => b.type === 'text').map((b) => b.text).join(''));
-  if (!result.publish || !result.title.trim()) return null;
+  const result = await askClaude(
+    {
+      label: `Романо ${post.id}`,
+      system: SYSTEM,
+      schema: SCHEMA,
+      content: `<already_published>\n${recentTitles.slice(0, 40).join('\n') || '—'}\n</already_published>\n\n<post>\n${post.text}\n</post>`,
+    },
+    api
+  );
+  if (!result?.publish || !result.title.trim()) return null;
   return { tag: result.tag, title: result.title.trim().replace(/\.$/, ''), text: result.text.trim(), player: result.player.trim() };
 }

@@ -23,7 +23,9 @@ import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
 import { getChannels, removeChannel, newsState, save } from './db.js';
 import { ownerId } from './owner.js';
-import { romanoEnabled, fetchRomano, retell } from './romano.js';
+import { fetchRomano, retell } from './romano.js';
+import { claudeEnabled } from './claude.js';
+import { findRepeats } from './repeats.js';
 import { withTz, cityOf } from './settings.js';
 
 const TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
@@ -235,6 +237,25 @@ const isSeen = (n, state) =>
 function remember(state, items) {
   state.seenNews = [...items.map((n) => n.link), ...(state.seenNews || [])].slice(0, 400);
   state.seenTitles = [...items.map((n) => n.title), ...(state.seenTitles || [])].slice(0, 150);
+}
+
+// Прибирає новини про події, які вже були в каналі, — за змістом, а не за словами заголовка.
+// Повтори запам'ятовуємо за посиланням. Claude недоступний — лишається звичайне порівняння заголовків
+const REPEAT_CHECKS = 60; // запитів на день
+export async function withoutRepeats(items, state, find = findRepeats) {
+  if (!items.length || !state.seenTitles?.length) return items;
+  const day = kyivDay();
+  if (state.repeatDay !== day) [state.repeatDay, state.repeatChecks] = [day, 0];
+  if (state.repeatChecks >= REPEAT_CHECKS) return items;
+  state.repeatChecks++;
+  try {
+    const repeats = new Set(await find(items, state.seenTitles));
+    state.seenNews = [...[...repeats].map((n) => n.link), ...(state.seenNews || [])].slice(0, 400);
+    return items.filter((n) => !repeats.has(n));
+  } catch (error) {
+    console.error('Перевірка новин на повтори не вийшла:', error.message);
+    return items;
+  }
 }
 
 // Обираємо новини: свіжі (до 6 год), без ставок, ще не опубліковані.
@@ -827,7 +848,13 @@ export function startNews(bot) {
 
   // 📰 Новина години: найважливіша свіжа, бажано з фото
   async function postNews(state, channels) {
-    const candidates = pickNews(await fetchNews(), state, Date.now(), 12);
+    const news = await fetchNews();
+    let candidates = [];
+    // Усі найкращі виявились повторами — дивимось наступні
+    for (let round = 0; round < 2 && !candidates.length; round++) {
+      candidates = pickNews(news, state, Date.now(), 12);
+      if (claudeEnabled()) candidates = await withoutRepeats(candidates, state);
+    }
     if (!candidates.length) return false;
     // Лише з тієї половини, чия зараз черга (європейські чи українські)
     const chosen = await firstRich(candidates.filter((n) => n.ukrainian === candidates[0].ukrainian).slice(0, 6));
@@ -841,13 +868,15 @@ export function startNews(bot) {
   // 🔥 Найгарячіша свіжа новина окремим постом. maxAge — наскільки старою може бути
   async function postHot(state, channels, maxAge = HOUR) {
     const now = Date.now();
-    const hot = (await fetchNews())
+    let hot = (await fetchNews())
       .filter((n) => n.title && n.link && now - n.time < maxAge && !isSeen(n, state))
       .map((n) => ({ ...n, hot: hotInfo(n) }))
       .filter((n) => n.hot)
       .sort((a, b) => b.hot.score - a.hot.score || b.time - a.time);
+    hot = hot.slice(0, 5);
+    if (claudeEnabled()) hot = await withoutRepeats(hot, state);
     if (!hot.length) return false;
-    const { item: best, meta } = await firstRich(hot.slice(0, 5));
+    const { item: best, meta } = await firstRich(hot);
     state.lastNewsUa = isUkrainianNews(best); // гаряча новина теж рахується в чергуванні
     remember(state, [best]); // і в новини години вже не потрапить (з жодного сайту)
     save();
@@ -1242,7 +1271,7 @@ export function startNews(bot) {
 
       // 📡 Новини від Романо. Збій (наприклад, скінчився баланс Claude) не зупиняє решту постів
       if (
-        channels.length && romanoEnabled() && awake(hour) && hour !== 0 &&
+        channels.length && claudeEnabled() && awake(hour) && hour !== 0 &&
         now - (state.lastHot || 0) > STORY_GAP &&
         now - (state.lastNews || 0) > STORY_GAP &&
         now > (state.romanoNext || 0)
@@ -1318,7 +1347,7 @@ export function startNews(bot) {
       const motd = best ? await postMatchOfDay(best, channels).catch((error) => (console.error('Матч дня не вийшов:', error.message), false)) : false;
       results.push(motd ? '⭐ матч дня' : '⭐ матчу дня зараз немає (топ-матч сьогодні, що почнеться не раніше ніж за годину)');
       results.push((await postHot(state, channels, 12 * HOUR)) ? '🔥 гаряча новина' : '🔥 гарячих новин зараз немає');
-      if (romanoEnabled()) {
+      if (claudeEnabled()) {
         const done = await postRomano(state, channels, 12 * HOUR).catch((error) => (console.error('Новини Романо не вийшли:', error.message), false));
         results.push(done ? '📡 новина від Романо' : '📡 нової новини від Романо немає');
       }
