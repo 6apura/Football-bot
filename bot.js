@@ -174,7 +174,11 @@ const BUTTONS = {
   live: '🔴 Live',
   settings: '⚙️ Налаштування',
   player: '👤 Гравець',
+  channel: '📣 Канал',
 };
+
+// Наш новинний канал (кнопки «📣 Канал»)
+const CHANNEL_URL = `https://t.me/${process.env.CHANNEL_USERNAME || 'third_half_ua'}`;
 
 const mainKeyboard = new Keyboard()
   .text(BUTTONS.team)
@@ -195,6 +199,9 @@ const mainKeyboard = new Keyboard()
   .row()
   .text(BUTTONS.player)
   .text(BUTTONS.settings)
+  .row()
+  .text(BUTTONS.channel)
+  .primary()
   .resized()
   .persistent()
   .placeholder('Напиши назву клубу…');
@@ -214,7 +221,7 @@ function leaguesKeyboard() {
     keyboard.text(MENU_BUTTONS[league.code], `league:${league.code}`);
     if (league.cup) keyboard.primary();
   });
-  return keyboard.row().text('🔴 Live зараз', 'live').danger().text('🔍 Пошук команди', 'search').success();
+  return keyboard.row().text('🔴 Live зараз', 'live').danger().text('🔍 Пошук команди', 'search').success().row().url('📣 Наш канал', CHANNEL_URL);
 }
 
 // Меню ліг: картинка + кнопки. Картинку завантажуємо в Telegram один раз,
@@ -406,6 +413,7 @@ const HELP_TEXT =
   '🔴 Live — матчі, які йдуть зараз\n' +
   '👤 Гравець — картка гравця з фото і голами (або двох: <i>Мбаппе - Голанд</i>)\n' +
   '📡 Трансляція — кнопка в Live: матч оновлюється в одному повідомленні\n' +
+  '📣 Канал — новини, матч дня й результати\n' +
   '☀️ /today — матчі на сьогодні (а щоранку — дайджест)\n' +
   '⚙️ Налаштування — часовий пояс, сповіщення, дайджест\n' +
   '⭐ /donate — підтримати бота зірками Telegram\n\n' +
@@ -1626,6 +1634,17 @@ bot.hears(BUTTONS.live, sendLive);
 bot.hears(BUTTONS.favorites, sendFavorites);
 bot.hears(BUTTONS.predict, sendPredictIntro);
 bot.hears(BUTTONS.settings, sendSettings);
+// Нижні кнопки не вміють відкривати посилання, тому надсилаємо повідомлення з кнопкою-посиланням
+bot.hears(BUTTONS.channel, (ctx) =>
+  ctx.reply(
+    '📣 <b>Третій тайм | Футбол</b>\n\n' +
+      '📰 Новини європейського й українського футболу\n' +
+      '⭐ Матч дня з прогнозом\n' +
+      '⚽ Голи й результати топ-матчів\n' +
+      '🇺🇦 Українці в Європі — щотижня',
+    { parse_mode: 'HTML', reply_markup: new InlineKeyboard().url('📣 Відкрити канал', CHANNEL_URL).primary() }
+  )
+);
 for (const mode of ['team', 'squad', 'lineup', 'details', 'compare', 'player']) {
   bot.hears(BUTTONS[mode], (ctx) => askFor(ctx, mode));
 }
