@@ -1,8 +1,9 @@
-// 🎬 Каруселі й відео для TikTok — у папку «тік ток проект» на цьому комп'ютері.
+// 🎬 Каруселі й відео для TikTok — у папку TIKTOK_FOLDER (за замовчуванням «тік ток проект» поруч із ботом).
 //
 // Запуск: подвійний клік на tiktok.cmd (або npm run tiktok). Бота не запускає і в Telegram нічого
 // не надсилає, тож боту на Railway не заважає. За раз — до 5 постів: два матчі, результати вчора,
-// вікторина, бомбардири, а потім до 3 відео. Кожен пост — окрема папка з датою: картинки або відео.mp4 і підпис.
+// вікторина, бомбардири, а потім до 3 відео. Кожен пост — окрема папка з датою
+// у «Каруселі» або «Відео»: картинки чи відео.mp4 і підпис.
 
 import 'dotenv/config';
 import fs from 'fs';
@@ -14,12 +15,12 @@ const { getAllTeams } = await import('./football.js');
 const { getAllMatches } = await import('./sportsdb.js');
 const { buildResults, buildQuiz, buildScorers } = await import('./tiktokPosts.js');
 
-const FOLDER = path.join(import.meta.dirname, 'тік ток проект');
+const FOLDER = path.resolve(import.meta.dirname, process.env.TIKTOK_FOLDER || 'тік ток проект');
 const now = Date.now();
 const day = (date) => new Date(date).toLocaleDateString('sv-SE', { timeZone: 'Europe/Kyiv' });
 
 function savePost({ date = now, title, slides = [], video, caption }) {
-  const folder = path.join(FOLDER, `${day(date)} ${video ? 'ВІДЕО ' : ''}${title}`.replace(/[<>:"/\\|?*]/g, '').replace(/[. ]+$/, ''));
+  const folder = path.join(FOLDER, video ? 'Відео' : 'Каруселі', `${day(date)} ${title}`.replace(/[<>:"/\\|?*]/g, '').replace(/[. ]+$/, ''));
   fs.mkdirSync(folder, { recursive: true });
   slides.forEach((png, i) => fs.writeFileSync(path.join(folder, `${i + 1}.png`), png));
   if (video) fs.writeFileSync(path.join(folder, 'відео.mp4'), video);
