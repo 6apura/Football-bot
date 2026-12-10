@@ -1,7 +1,7 @@
 import './_env.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRss, pickNews, hotInfo, similarTitles } from '../news.js';
+import { parseRss, pickNews, hotInfo, similarTitles, isFootball } from '../news.js';
 
 const HOUR = 60 * 60 * 1000;
 const now = Date.parse('2026-12-08T20:00:00Z');
@@ -101,4 +101,39 @@ test('Пост-новина: заголовок, суть без сміття, �
   assert.match(caption, /⚽ <b>Третій тайм<\/b>$/);
   assert.doesNotMatch(caption, /ModComment|Інша новина/);
   assert.ok(caption.replace(/<[^>]+>/g, '').length <= 1024);
+});
+
+test('Добірка: європейські й українські новини чергуються', () => {
+  const items = [
+    item('Довбик забив за Рому'),
+    item('Суркіс підпише контракт з тренером'),
+    item('Мбаппе перевершив досягнення Мессі', 2),
+    item('Канте став найстаршим гравцем Фенербахче', 1),
+  ];
+  assert.equal(pickNews(items, { lastNewsUa: true }, now)[0].title, 'Мбаппе перевершив досягнення Мессі'); // зірка важливіша
+  assert.equal(pickNews(items, { lastNewsUa: false }, now)[0].ukrainian, true);
+  // Європейських немає — не мовчимо
+  assert.equal(pickNews(items.slice(0, 1), { lastNewsUa: true }, now)[0].title, 'Довбик забив за Рому');
+});
+
+test('Нові джерела: фото з media:content, інші види спорту відсіюємо', () => {
+  const [n] = parseRss(`<item><media:content height="675" url="https://football24.ua/1.jpg?a=1&amp;w=1200" width="1200"></media:content>
+    <title>Мбаппе забив (ВІДЕО)</title><link>https://football24.ua/news/x</link></item>`);
+  assert.equal(n.image, 'https://football24.ua/1.jpg?a=1&w=1200');
+  assert.equal(n.title, 'Мбаппе забив');
+  assert.ok(isFootball(n));
+  assert.ok(!isFootball({ title: 'Будь-що', link: 'https://football24.ua/sport/news/y' }));
+  assert.ok(!isFootball({ title: 'Ф’юрі та Джошуа поб’ються', link: 'https://sportarena.com/z' }));
+});
+
+test('RSS: без хвоста WordPress «The post … appeared first»', () => {
+  const [n] = parseRss('<item><title>А</title><link>https://sportarena.ua/a</link><description><![CDATA[<p>Суть новини.</p><p>The post <a href="x">А</a> appeared first on Sportarena.ua.</p>]]></description></item>');
+  assert.equal(n.description, 'Суть новини.');
+});
+
+test('Стаття football24: без табло матчу й підпису фотографа', async () => {
+  const { parseArticle } = await import('../news.js');
+  const { paragraphs } = parseArticle(`<p>Арсенал 2 - 4 Заверш. Реал Мадрид Едегор 13’ Мбаппе 2’, 19’ Огляд матчу Реал переграв Арсенал у результативному виїзному матчі – дубль забив Мбаппе.</p>
+    <p>Кіліан Мбаппе та Габріел у матчі Ліги чемпіонів / Photo by Adrian DENNIS / AFP via Getty Images</p>`);
+  assert.deepEqual(paragraphs, ['Реал переграв Арсенал у результативному виїзному матчі – дубль забив Мбаппе.']);
 });

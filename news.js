@@ -7,7 +7,7 @@
 //   🇺🇦 понеділок 10:00 — «Українці в Європі»: ігри, хвилини, голи, асисти, оцінки за тиждень
 //   📊 коли тур зіграно повністю — турнірна таблиця ліги
 //   🔥 одразу — гарячі новини про футболістів (трансфер, травма, контракт…) українців і зірок, до 5 на день
-//   📰 11:00, 14:00, 17:00, 20:00, 22:00 — добірка з 5 свіжих новин football.ua і sport.ua (про українців — першими)
+//   📰 щогодини 10:00–22:00 — головна новина окремим постом з 5 сайтів: європейські й українські чергуються
 //
 // Час — каналу (CHANNEL_TZ, типово Прага). Уночі (01:00–09:00) нічого не публікуємо, щоб не будити підписників.
 // Під постами — кнопки-посилання в бота (таблиця, гравець, підтримати), щоб читачі переходили в бот.
@@ -46,7 +46,13 @@ const UA_WEEKLY = { day: 1, hour: 10 }; // понеділок, 10:00
 const SOURCES = [
   { name: 'football.ua', url: 'https://football.ua/rss2.ashx' },
   { name: 'sport.ua', url: 'https://sport.ua/uk/rss/football' },
+  { name: 'football24.ua', url: 'https://football24.ua/rss/all.xml' },
+  { name: 'terrikon.com', url: 'https://terrikon.com/uk/rss' },
+  { name: 'sportarena.com', url: 'https://sportarena.com/uk/feed/' },
 ];
+// Не футбол: інші види спорту (частина стрічок — про весь спорт) і загальні новини
+const NOT_FOOTBALL_LINK = /football24\.ua\/sport\/|\/(boxing|box|tennis|basketball|hockey|mma|biathlon|formula-?1|cybersport|esports|wintersports|countrieselse)\//i;
+const NOT_FOOTBALL = /[Бб]окс|[Нн]окаут|[Тт]еніс|[Бб]аскетбол|НБА|НХЛ|[Хх]оке|[Бб]іатлон|UFC|ММА|WBA|WBC|Формул[аи]|[Кк]іберспорт|[Вв]олейбол|[Гг]андбол|[Фф]утзал|[Фф][’'ʼ]?юрі|Джошуа|Усик|Ломаченк|Світолін|Війна, день/;
 const RESERVE = 25; // запити API-Football, які лишаємо користувачам бота
 
 const OUR_LEAGUES = new Set(Object.keys(LEAGUES));
@@ -74,9 +80,12 @@ const UA_NEWS = new RegExp(
     'Михайличенк', 'Сидорчук', 'Коваленк', 'Калюжн', 'Кащук', 'Назарин', 'Гуцуляк', 'Тимчик', 'Сваток',
   ].join('|')
 );
+// Про український футбол — за заголовком або розділом сайту
+const UA_EXTRA = /Динамо(?! (Загреб|Бухарест|Тбілісі|Дрезден))|Суркіс|гірник(и|ів|ам)/;
+const isUkrainianNews = (n) => UA_NEWS.test(n.title) || UA_EXTRA.test(n.title) || /\/(ukraine|upl)\//.test(n.link || '');
 // Автори голів з API-Football (латиницею)
 const UA_PLAYERS = /Dovbyk|Mudryk|Zinchenko|Sudakov|Trubin|Lunin|Tsygankov|Tsyhankov|Zabarn|Mykolenko|Yarmolenko|Vanat|Shaparenko|Malinovsk|Yarmol[iy]uk|Bondar|Matviyenko|Brazhko|Yaremchuk|Riznyk|Konoplia|Mykhailichenko|Sydorchuk|Kalyuzhnyi|Kashchuk|Nazaryna|Hutsuliak/i;
-const BIG_NEWS = /Реал|Барселон|Ман(честер)? Сіті|Ман(честер)? Юнайтед|Ліверпул|Арсенал|Челсі|Баварі|ПСЖ|Ювентус|Інтер|Мілан|Ліга чемпіонів|трансфер|Мбаппе|Голанд|Ямаль|Мессі|Роналду/;
+const BIG_NEWS = /Реал|Барселон|Ман(честер)? Сіті|Ман(честер)? Юнайтед|Ліверпул|Арсенал|Челсі|Баварі|ПСЖ|Ювентус|Інтер(?!в)|Мілан|Наполі|Атлеті|Боруссі|Борусі|Тоттенг|Ліг[аиі] чемпіонів|трансфер|Мбаппе|Голанд|Ямаль|Мессі|Роналду/;
 // Ставки, прогнози, посилання на трансляції — у канал не беремо
 const BETTING = /ставк|ставок|коефіцієнт|букмекер|прогноз|дивитися онлайн|онлайн-трансляц|live трансляц|де дивитися/i;
 
@@ -140,16 +149,19 @@ const decode = (s) =>
 
 export function parseRss(xml, source = '') {
   const tag = (item, t) => decode((item.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`)) || [])[1]);
-  return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(([, item]) => ({
-    title: tag(item, 'title'),
+  return [...xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/g)].map(([, item]) => ({
+    title: tag(item, 'title').replace(/\s*\((фото|відео)\)\s*$/i, ''),
     link: tag(item, 'link'),
     time: parseDate(tag(item, 'pubDate')),
-    description: tag(item, 'description').replace(/<[^>]+>/g, ''),
+    // WordPress дописує в кінець «The post … appeared first on …»
+    description: tag(item, 'description').replace(/<[^>]+>/g, '').replace(/\s*The post [\s\S]*appeared first on[\s\S]*$/, '').trim(),
     // Фото з RSS (football.ua дає мініатюру — беремо більший розмір)
-    image: (item.match(/<enclosure[^>]+url=["']([^"']+)/) || [])[1]?.replace(/\/\d+x\d+\//, '/570x380/') || null,
+    image: decode((item.match(/<(?:enclosure|media:content)[^>]+url=["']([^"']+)/) || [])[1]).replace(/\/\d+x\d+\//, '/570x380/') || null,
     source,
   }));
 }
+
+export const isFootball = (n) => !NOT_FOOTBALL_LINK.test(n.link || '') && !NOT_FOOTBALL.test(n.title || '');
 
 // Новини з усіх джерел. Одне джерело недоступне — беремо з решти
 async function fetchNews() {
@@ -163,11 +175,12 @@ async function fetchNews() {
       return parseRss(await response.text(), name);
     })
   );
-  const items = [];
+  let items = [];
   for (const r of results) {
     if (r.status === 'fulfilled') items.push(...r.value);
     else console.error('Новини недоступні:', r.reason.message);
   }
+  items = items.filter(isFootball);
   if (!items.length) throw new Error('усі джерела новин недоступні');
   return items;
 }
@@ -204,13 +217,16 @@ function remember(state, items) {
   state.seenTitles = [...items.map((n) => n.title), ...(state.seenTitles || [])].slice(0, 150);
 }
 
-// Обираємо новини: свіжі (до 6 год), без ставок, ще не опубліковані; про українців — першими
+// Обираємо новини: свіжі (до 6 год), без ставок, ще не опубліковані.
+// Європейські й українські чергуються: після посту про українців першою йде Європа, і навпаки
+// (state.lastNewsUa). Потрібних немає — беремо інші. Перший пост — про українців
 export function pickNews(items, state = {}, now = Date.now(), limit = NEWS_PER_POST) {
-  const score = (n) => (UA_NEWS.test(n.title) ? 3 : 0) + (BIG_NEWS.test(n.title) ? 1 : 0);
+  const wantUkrainian = state.lastNewsUa !== true;
+  const score = (n) => (isUkrainianNews(n) === wantUkrainian ? 10 : 0) + (BIG_NEWS.test(n.title) ? 1 : 0) + (starIn(n.title) ? 1 : 0);
   const picked = [];
   const candidates = items
     .filter((n) => n.title && n.link && !BETTING.test(n.title) && now - n.time < 6 * HOUR && !isSeen(n, state))
-    .map((n) => ({ ...n, ukrainian: UA_NEWS.test(n.title), score: score(n) }))
+    .map((n) => ({ ...n, ukrainian: isUkrainianNews(n), score: score(n) }))
     .sort((a, b) => b.score - a.score || b.time - a.time);
   for (const n of candidates) {
     if (picked.length >= limit) break;
@@ -286,9 +302,10 @@ export function parseArticle(html, url = '') {
   const paragraphs = [...body.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
     // Абзац, що майже весь — посилання, це «Читайте також», а не текст статті
     .filter(([, p]) => clean([...p.matchAll(/<a[^>]*>([\s\S]*?)<\/a>/gi)].map((a) => a[1]).join(' ')).length < clean(p).length * 0.5)
-    .map(([, p]) => clean(p))
+    // football24 вставляє табло матчу просто в абзац: «Арсенал 2 - 4 Заверш. … Огляд матчу Текст»
+    .map(([, p]) => clean(p).replace(/^.*?Заверш\..*?Огляд матчу\s*/, '').replace(/ ([.,])/g, '$1'))
     .filter((p) => p.length > 60 && !/^\d{1,2} \S+ \d{4}/.test(p))
-    .filter((p) => !/\$\{|\{\{|cookie|підпис|реклам|©|Читайте також|Telegram|ставк|Авторизуйтесь|знайшли помилку|LIVE/i.test(p));
+    .filter((p) => !/\$\{|\{\{|cookie|підпис|реклам|©|Читайте також|Telegram|ставк|Авторизуйтесь|знайшли помилку|LIVE|&copy;|Усі права|Усі матеріали|При використанні|Будь в курсі|Журналіст |^Джерело:|appeared first|Photo by|Getty Images|Заверш\./i.test(p));
   return { image, description: decode(meta('og:description') || ''), paragraphs };
 }
 
@@ -665,6 +682,7 @@ export function startNews(bot) {
       chosen ??= { item, meta };
     }
     remember(state, [chosen.item]);
+    state.lastNewsUa = chosen.item.ukrainian;
     save();
     await postStory(chosen.item, { meta: chosen.meta }, channels);
     return true;
@@ -679,6 +697,7 @@ export function startNews(bot) {
       .filter((n) => n.hot)
       .sort((a, b) => b.hot.score - a.hot.score || b.time - a.time)[0];
     if (!best) return false;
+    state.lastNewsUa = isUkrainianNews(best); // гаряча новина теж рахується в чергуванні
     remember(state, [best]); // і в новини години вже не потрапить (з жодного сайту)
     save();
     await postStory(best, { hot: best.hot }, channels);
