@@ -59,21 +59,32 @@ export async function renderDigest(chatId) {
   return renderDigestCard({ ...digest, dateLabel, more: digest.total - digest.shown });
 }
 
-export function startDigest(bot) {
+// Одна перевірка всіх чатів. render і chats — для тестів
+export function digestChecker(bot, { render = renderDigest, chats = knownChats, now = Date.now } = {}) {
   let running = false;
 
-  async function check() {
+  return async function check() {
     if (running) return;
     running = true;
     try {
-      for (const chatId of knownChats()) {
+      for (const chatId of chats()) {
         const s = getSettings(chatId);
         if (!s.digest || localHour(s.tz) !== s.digest) continue;
         const today = localDay(Date.now(), s.tz);
         if (s.digestDay === today) continue;
-        updateSettings(chatId, { digestDay: today }); // позначаємо одразу, щоб не надіслати двічі
+        // Спершу малюємо: football-data часто не відповідає саме на початку години. Не вийшло —
+        // день не позначаємо, і наступна перевірка (за хвилину) спробує ще, до кінця години
+        let png;
         try {
-          const png = await withChat(chatId, () => renderDigest(chatId));
+          png = await withChat(chatId, () => render(chatId));
+        } catch (error) {
+          const last = new Date(now()).getUTCMinutes() >= 58;
+          if (last) console.error(`Дайджест для ${chatId} не вийшов за всю годину:`, error.message);
+          else console.log(`☀️ Дайджест для ${chatId}: ${error.message} — спробую ще за хвилину`);
+          continue;
+        }
+        updateSettings(chatId, { digestDay: today }); // позначаємо до надсилання, щоб не надіслати двічі
+        try {
           if (!png) continue; // сьогодні матчів немає
           await bot.api.sendPhoto(chatId, new InputFile(png, 'today.png'), {
             caption: '☀️ <b>Доброго ранку!</b> Матчі на сьогодні · вимкнути або змінити час — у ⚙️ Налаштуваннях',
@@ -87,7 +98,9 @@ export function startDigest(bot) {
     } finally {
       running = false;
     }
-  }
+  };
+}
 
-  setInterval(check, 60 * 1000);
+export function startDigest(bot) {
+  setInterval(digestChecker(bot), 60 * 1000);
 }

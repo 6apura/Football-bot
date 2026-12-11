@@ -245,6 +245,27 @@ test('Докладний переказ: вигадані числа й цита
   assert.equal(parseArticle("<p>БОКС Ф'юрі виявився важчим за суперника на вісім кілограмів на зважуванні</p>").paragraphs.length, 0);
 });
 
+test('Інші види спорту й огляди дня в канал не беремо', async () => {
+  const { isFootball, chooseStory } = await import('../news.js');
+  const ok = (title, description = '') => isFootball({ title, description, link: 'https://x.ua/1' });
+  // Справжні заголовки 11.12.2026
+  assert.equal(ok('21-річний узбек — новий чемпіон світу з шахів'), false);
+  assert.equal(ok('У Формулі-1 запланували чергову технічну революцію'), false);
+  assert.equal(ok('Головне за день: бенефіс Марлона, тріумф Мбаппе, рекорд Холанда та інші новини'), false);
+  assert.equal(ok('Асист Яремчука, жеребкування юніорських ЧЄ', 'Головні новини за 10 грудня на Sport.ua'), false);
+  // Схожі слова, але це футбол
+  for (const title of ['Шахтар хоче 100 мільйонів за двох зірок', 'Євген Шахов завершив кар\'єру', 'Нурі Шахін очолив клуб', 'Головне — перемога: Туран про матч', 'Головний тренер Арсенала про Сака']) {
+    assert.equal(ok(title), true, title);
+  }
+  // Шахи видно лише з переказу — беремо наступну новину
+  const [a, b] = [{ title: 'Узбек здивував світ', link: 'a' }, { title: 'Кейн забив', link: 'b' }];
+  const stories = { a: { title: 'Сіндаров став чемпіоном світу з шахів', lead: 'Л' }, b: { title: 'Кейн оформив дубль', lead: 'Л' } };
+  const state = { seenTitles: [], seenNews: [] };
+  const chosen = await chooseStory([a, b], state, { ai: true, pick: async ([item]) => ({ item, meta: {} }), write: async (i) => stories[i.link], find: async () => [] });
+  assert.equal(chosen.item.link, 'b');
+  assert.deepEqual(state.seenNews, ['a']);
+});
+
 test('Повтор, який видно лише після переказу', async () => {
   const { chooseStory } = await import('../news.js');
   const vague = { title: 'Екс-ціль Динамо знайшла роботу', link: 'a' };

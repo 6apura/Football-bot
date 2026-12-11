@@ -61,7 +61,9 @@ const SOURCES = [
 ];
 // Не футбол: інші види спорту (частина стрічок — про весь спорт) і загальні новини
 const NOT_FOOTBALL_LINK = /football24\.ua\/sport\/|\/(boxing|box|tennis|basketball|hockey|mma|biathlon|formula-?1|cybersport|esports|wintersports|countrieselse)\//i;
-const NOT_FOOTBALL = /[Бб]окс|[Нн]окаут|[Тт]еніс|[Бб]аскетбол|НБА|НХЛ|[Хх]оке|[Бб]іатлон|UFC|ММА|WBA|WBC|Формул[аи]|[Кк]іберспорт|[Вв]олейбол|[Гг]андбол|[Фф]утзал|[Фф][’'ʼ]?юрі|Джошуа|Усик|Ломаченк|Світолін|Війна, день/;
+const NOT_FOOTBALL = /[Бб]окс|[Нн]окаут|[Тт]еніс|[Бб]аскетбол|НБА|НХЛ|[Хх]оке|[Бб]іатлон|UFC|ММА|WBA|WBC|Формул[аиіу]|[Кк]іберспорт|[Вв]олейбол|[Гг]андбол|[Фф]утзал|[Фф][’'ʼ]?юрі|Джошуа|Усик|Ломаченк|Світолін|[Шш]ах(?:и(?![а-яіїєґ])|ів|ами|ах|іст)|шахов|[Гг]росмейстер|[Лл]егкоатлет|[Кк]росворд|Війна, день/;
+// Огляди дня («Головне за день…», «Головні новини за 10 грудня»): усе потроху, часто з іншими видами спорту
+const ROUNDUP = /^Головне (за|:)|Головні (спортивні |футбольні )?новини|та інші новини|[Дд]айджест/;
 const RESERVE = 25; // запити API-Football, які лишаємо користувачам бота
 
 const OUR_LEAGUES = new Set(Object.keys(LEAGUES));
@@ -184,7 +186,7 @@ export function parseRss(xml, source = '') {
   }));
 }
 
-export const isFootball = (n) => !NOT_FOOTBALL_LINK.test(n.link || '') && !NOT_FOOTBALL.test(n.title || '');
+export const isFootball = (n) => !NOT_FOOTBALL_LINK.test(n.link || '') && !NOT_FOOTBALL.test(n.title || '') && !ROUNDUP.test(n.title || '') && !ROUNDUP.test(n.description || '');
 
 // Новини з усіх джерел. Одне джерело недоступне — беремо з решти
 async function fetchNews() {
@@ -269,6 +271,13 @@ export async function chooseStory(items, state, { pick = firstRich, write = writ
     if (!ai) return { item, meta, story: null };
     const story = await write(item, meta).catch((error) => (console.error('Переказ новини не вийшов:', error.message), null));
     if (!story) return { item, meta, story };
+    // Про інший спорт теж часом видно лише з переказу
+    if (!isFootball({ title: `${story.title} ${story.lead}` })) {
+      console.log(`🚫 Не лише футбол: «${story.title}»`);
+      state.seenNews = [item.link, ...(state.seenNews || [])].slice(0, 400);
+      rest = rest.filter((n) => n !== item);
+      continue;
+    }
     const draft = { title: story.title, description: story.lead, link: item.link };
     const obvious = (state.seenTitles || []).some((t) => similarTitles(t, story.title, 0.8, 4));
     if (!obvious && (await withoutRepeats([draft], state, find)).length) return { item, meta, story };

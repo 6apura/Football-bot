@@ -65,6 +65,30 @@ test('Анонсований матч дня: стежимо за голами �
   assert.equal(isFollowed(m(9, 57, 61), 7), true); // топ-матч — завжди
 });
 
+test('Ранковий дайджест: збій завантаження — пробуємо ще, надсилаємо рівно один раз', async () => {
+  const { digestChecker } = await import('../digest.js');
+  const { updateSettings, getSettings } = await import('../db.js');
+  const chat = 777001;
+  const hour = new Date().getUTCHours();
+  // Пояс, де зараз 12-та: година дайджесту не може бути 0 (0 — вимкнено)
+  const shift = 12 - hour;
+  const tz = shift === 0 ? 'Etc/GMT' : `Etc/GMT${shift > 0 ? '-' : '+'}${Math.abs(shift)}`;
+  updateSettings(chat, { tz, digest: 12 });
+  let [renders, sent] = [0, 0];
+  const bot = { api: { sendPhoto: async () => void sent++ } };
+  const render = async () => {
+    if (++renders === 1) throw new Error('The operation was aborted due to timeout');
+    return Buffer.from('png');
+  };
+  const check = digestChecker(bot, { render, chats: () => [chat], now: () => Date.parse('2026-12-11T08:00:26Z') });
+  await check();
+  assert.equal(sent, 0);
+  assert.equal(getSettings(chat).digestDay, undefined); // день не «згорів»
+  await check();
+  await check();
+  assert.deepEqual([renders, sent], [2, 1]);
+});
+
 test('Прогнози вболівальників: частки в сумі 100 і найчастіший рахунок', async () => {
   const { setPrediction, predictionSplit } = await import('../db.js');
   const user = (id) => ({ id, first_name: 'U' });
