@@ -92,11 +92,11 @@ export function startAlerts(bot) {
   }
 
   // Ліміт API-Football закінчується — попереджаємо раз на день
-  let warnedDay = '';
+  // День попередження зберігаємо на диску — інакше кожен деплой повторює його
   function checkBudget() {
     const day = new Date().toISOString().slice(0, 10);
-    if (process.env.API_FOOTBALL_KEY && budgetLeft() < 10 && warnedDay !== day) {
-      warnedDay = day;
+    if (process.env.API_FOOTBALL_KEY && budgetLeft() < 10 && getMeta('budgetWarnedDay') !== day) {
+      setMeta('budgetWarnedDay', day);
       console.error(`Запитів до API-Football лишилось ${budgetLeft()} зі 100 — до кінця доби (UTC) склади й автори голів недоступні`);
     }
   }
