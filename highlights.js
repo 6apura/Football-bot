@@ -2,12 +2,14 @@
 // в пості. Самі відео не завантажуємо й не копіюємо.
 //
 // Спершу шукаємо огляд українською — на каналі MEGOGO СПОРТ (офіційний мовник в Україні: Ла Ліга,
-// Серія A, Ліга 1, єврокубки…). Якщо за кілька годин українського немає — беремо офіційний огляд ліги.
+// Серія A, Ліга 1, єврокубки…). Але MEGOGO відкриває свої відео лише в Україні, а частина читачів
+// за кордоном — тож якщо в ліги є свій канал, чекаємо пару: офіційний огляд (дивиться весь світ)
+// + українське посилання. Якщо за кілька годин один з них так і не з'явився — постимо той, що є.
 // Стрічка нових відео каналу (youtube.com/feeds/videos.xml) — публічна, без ключів.
 // Новий канал: id з адреси youtube.com/channel/UC… і слово, яким позначено огляд у назві відео.
 
 export const HIGHLIGHT_FEEDS = [
-  { key: 'megogo', channel: 'UCCKMcQ8NpxeEN0h8LLe-y6Q', mark: /огляд матчу/i, ukrainian: true }, // MEGOGO СПОРТ, усі ліги
+  { key: 'megogo', channel: 'UCCKMcQ8NpxeEN0h8LLe-y6Q', mark: /огляд матчу/i, ukrainian: true, uaOnly: true }, // MEGOGO СПОРТ, усі ліги; відео лише для України
   { key: 'PD', channel: 'UCTv-XvfzLX3i4IGWAm4sbmA', mark: /resumen|highlights/i, codes: ['PD'] }, // LALIGA EA SPORTS
   { key: 'BL1', channel: 'UC6UL29enLNe4mqwTfAyeNuw', mark: /highlights/i, codes: ['BL1'] }, // Bundesliga
   { key: 'SA', channel: 'UCBJeMCIeLQos7wacox4hmLQ', mark: /highlights|sintesi/i, codes: ['SA'] }, // Serie A
@@ -17,7 +19,7 @@ export const HIGHLIGHT_FEEDS = [
 // окремі тайми й голи, огляд цілого туру
 const NOT_FRESH = /classic|primavera|bundesliga 2|2\. bundesliga|women|femenin|frauen|\blive\b|previa|preview|rueda de prensa|press conference|best of|all round|matchday \d+ highlights|\d тайм|трансляц|перший гол|огляд туру|жінк|U-?\d\d|молодіжн|юнацьк/i;
 const MAX_AGE = 36 * 60 * 60 * 1000; // огляд шукаємо до півтори доби після початку матчу
-const FOREIGN_AFTER = 4 * 60 * 60 * 1000; // іноземний огляд — лише якщо українського немає 4 год від стартового свистка
+const PAIR_WAIT = 4 * 60 * 60 * 1000; // пару (світовий + український) чекаємо до 4 год від стартового свистка
 
 const feedsFor = (code) => HIGHLIGHT_FEEDS.filter((f) => !f.codes || f.codes.includes(code));
 
@@ -67,12 +69,13 @@ export function teamMatches(team, title) {
 }
 
 // Огляд саме цього матчу: обидві команди в назві, позначка огляду, вийшов після стартового свистка.
-// videos — { [feed.key]: відео }. Українська стрічка перша; іноземну беремо, якщо українського довго немає
+// videos — { [feed.key]: відео }. Повертає { ...світовийАбоУкраїнський, ukrainian, uaOnly, uaUrl }:
+// головне відео (його Telegram вбудує в пост) — те, що дивиться весь світ; uaUrl — українська версія
 export function findHighlight(match, videos, now = Date.now()) {
   const kickoff = Date.parse(match.utcDate);
-  for (const feed of feedsFor(match.competition?.code)) {
-    if (!feed.ukrainian && now - kickoff < FOREIGN_AFTER) continue;
-    const found = (videos[feed.key] || []).find(
+  const feeds = feedsFor(match.competition?.code);
+  const find = (feed) =>
+    (videos[feed.key] || []).find(
       (v) =>
         feed.mark.test(v.title) &&
         !NOT_FRESH.test(v.title) &&
@@ -81,9 +84,19 @@ export function findHighlight(match, videos, now = Date.now()) {
         teamMatches(match.homeTeam, v.title) &&
         teamMatches(match.awayTeam, v.title)
     );
-    if (found) return { ...found, ukrainian: !!feed.ukrainian };
-  }
-  return null;
+  const pick = (ukrainian) => {
+    for (const feed of feeds.filter((f) => !!f.ukrainian === ukrainian)) {
+      const v = find(feed);
+      if (v) return { ...v, ukrainian, uaOnly: !!feed.uaOnly };
+    }
+    return null;
+  };
+  const ua = pick(true);
+  const world = pick(false);
+  if (world && ua) return { ...world, uaUrl: ua.url };
+  const hasWorldFeed = feeds.some((f) => !f.ukrainian);
+  if (hasWorldFeed && now - kickoff < PAIR_WAIT) return null; // чекаємо на другу половину пари
+  return world || ua;
 }
 
 // Завершені матчі, огляди яких ще можуть з'явитися

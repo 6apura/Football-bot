@@ -997,7 +997,10 @@ export function startNews(bot) {
   async function postHighlight(m, video, channels) {
     const text =
       `🎬 <b>Огляд матчу</b>\n<b>${escape(scoreLine(m))}</b>\n🏆 ${escape(m.competition?.name || '')}\n\n` +
-      `▶️ <a href="${video.url}">Дивитися огляд</a>${video.ukrainian ? ' 🇺🇦' : ''}\n\n#огляд`;
+      `▶️ <a href="${video.url}">Дивитися огляд</a>${video.ukrainian ? ' 🇺🇦' : ''}` +
+      (video.uaUrl ? `\n🇺🇦 <a href="${video.uaUrl}">Огляд українською</a> <i>(доступний лише в Україні)</i>` : '') +
+      (video.uaOnly ? `\n<i>Відео доступне лише в Україні</i>` : '') +
+      `\n\n#огляд`;
     await postText(text, { url: video.url, prefer_large_media: true }, channels, buttons(tableButton(m)));
   }
 

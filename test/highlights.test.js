@@ -67,7 +67,7 @@ test('Які матчі чекають на огляд', () => {
   assert.ok(wantsHighlight(small, 1)); // але «Матч дня» — так
 });
 
-test('Огляд українською (MEGOGO) — першим; іноземний лише якщо українського довго немає', () => {
+test('Пара оглядів: світовий у пості + українське посилання (MEGOGO лише для України)', () => {
   const m = match('PD', team(94, 'Вільярреал', 'Villarreal CF', 'Villarreal'), team(87, 'Райо Вальєкано', 'Rayo Vallecano de Madrid', 'Rayo Vallecano'), '2026-12-12T15:15:00Z');
   const megogo = [
     video('ПСЖ — Париж | 2 тайм | Чемпіонат Франції | Ліга 1 | Посилання на трансляцію 👇 | Аудіотрансляція', '2026-12-12T17:00:00Z'),
@@ -76,11 +76,16 @@ test('Огляд українською (MEGOGO) — першим; інозем�
   ];
   const official = [video('VILLARREAL CF 2 - 1 RAYO VALLECANO | RESUMEN LALIGA EA SPORTS', '2026-12-12T17:30:00Z')];
   const soon = Date.parse('2026-12-12T17:40:00Z');
-  const ua = findHighlight(m, { megogo, PD: official }, soon);
-  assert.equal(ua.title, megogo[2].title);
-  assert.equal(ua.ukrainian, true);
-  // Українського ще немає: перші 4 години чекаємо, потім — офіційний огляд ліги
+  const pair = findHighlight(m, { megogo, PD: official }, soon);
+  assert.equal(pair.title, official[0].title);
+  assert.equal(pair.ukrainian, false);
+  assert.equal(pair.uaUrl, megogo[2].url);
+  // Є лише одна половина пари: перші 4 години чекаємо другу, потім постимо, що є
   assert.equal(findHighlight(m, { megogo: [], PD: official }, soon), null);
+  assert.equal(findHighlight(m, { megogo, PD: [] }, soon), null);
+  const uaOnly = findHighlight(m, { megogo, PD: [] }, Date.parse('2026-12-12T19:30:00Z'));
+  assert.equal(uaOnly.title, megogo[2].title);
+  assert.equal(uaOnly.uaOnly, true);
   const later = findHighlight(m, { megogo: [], PD: official }, Date.parse('2026-12-12T19:30:00Z'));
   assert.equal(later.title, official[0].title);
   assert.equal(later.ukrainian, false);
