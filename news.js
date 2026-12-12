@@ -7,6 +7,7 @@
 //   🇺🇦 понеділок 10:00 — «Українці в Європі»: ігри, хвилини, голи, асисти, оцінки за тиждень
 //   📊 коли тур зіграно повністю — турнірна таблиця ліги
 //   🔥 одразу — гарячі новини про футболістів (трансфер, травма, контракт…) українців і зірок, до 5 на день
+//   🎬 після матчу — офіційний відеоогляд з YouTube (Ла Ліга, Бундесліга, Серія A) для матчів великих клубів
 //   📰 щогодини 10:00–22:00 — головна новина окремим постом з 5 сайтів: європейські й українські чергуються
 //
 // Час — каналу (CHANNEL_TZ, типово Прага). Уночі (01:00–09:00) нічого не публікуємо, щоб не будити підписників.
@@ -28,6 +29,7 @@ import { claudeEnabled } from './claude.js';
 import { findRepeats } from './repeats.js';
 import { writeStory } from './story.js';
 import { withTz, cityOf } from './settings.js';
+import { awaitingHighlight, findHighlight, fetchFeed } from './highlights.js';
 
 const TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
 const CITY = cityOf(TZ);
@@ -49,6 +51,8 @@ const MATCH_OF_DAY = { hour: 10, minute: 30 };
 const LEAGUE_WEIGHT = { CL: 6, PL: 5, PD: 4, BL1: 3, SA: 3, UPL: 3, EL: 3, FL1: 2, ECL: 2 };
 const MAX_GOALS = 15; // голів топ-матчів на день
 const GOAL_RESERVE = 40; // автора гола шукаємо, лише поки запитів API-Football вдосталь
+const MAX_HIGHLIGHTS = 6; // відеооглядів на день
+const HIGHLIGHTS_EVERY = 10 * MINUTE; // як часто зазираємо в стрічки YouTube
 const UA_COLLECT_HOUR = 8; // збираємо вчорашню статистику українців
 const UA_WEEKLY = { day: 1, hour: 10 }; // понеділок, 10:00
 // Джерела новин (українською, лише футбол)
@@ -509,6 +513,10 @@ function isBigMatch(m) {
 // За чим стежимо в каналі: топ-матчі та анонсований «Матч дня» (motdId), навіть якщо в ньому
 // лише один великий клуб — раз анонсували, покажемо голи й результат
 export const isFollowed = (m, motdId) => isBigMatch(m) || (motdId != null && m.id === motdId);
+
+// Відеоогляд публікуємо для топ-матчів, «Матчу дня» і матчів з хоча б одним великим клубом
+export const wantsHighlight = (m, motdId) =>
+  isFollowed(m, motdId) || BIG_CLUBS.has(m.homeTeam?.id) || BIG_CLUBS.has(m.awayTeam?.id);
 
 const isGoal = (e) => e.type === 'Goal' && e.detail !== 'Missed Penalty';
 const isLive = (m) => m.status === 'IN_PLAY' || m.status === 'PAUSED';
@@ -985,6 +993,33 @@ export function startNews(bot) {
     }
   }
 
+  // 🎬 Офіційний відеоогляд: посилання на YouTube, Telegram показує відео в пості
+  async function postHighlight(m, video, channels) {
+    const text =
+      `🎬 <b>Огляд матчу</b>\n<b>${escape(scoreLine(m))}</b>\n🏆 ${escape(m.competition?.name || '')}\n\n` +
+      `▶️ <a href="${video.url}">Дивитися огляд</a>\n\n#огляд`;
+    await postText(text, { url: video.url, prefer_large_media: true }, channels, buttons(tableButton(m)));
+  }
+
+  async function postHighlights(matches, state, channels, now) {
+    const today = kyivDay();
+    if (state.highlightDay !== today) [state.highlightDay, state.highlightCount] = [today, 0];
+    if (state.highlightCount >= MAX_HIGHLIGHTS) return;
+    const waiting = matches.filter((m) => !state.highlights[m.id] && awaitingHighlight(m, now) && wantsHighlight(m, state.matchOfDayId));
+    const feeds = {};
+    for (const m of waiting) {
+      const code = m.competition.code;
+      feeds[code] ??= await fetchFeed(code).catch((error) => (console.log('Огляди:', error.message), []));
+      const video = findHighlight(m, feeds[code]);
+      if (!video) continue;
+      state.highlights[m.id] = now;
+      state.highlightCount++;
+      save();
+      await postHighlight(m, video, channels);
+      return; // по одному за раз, щоб не засипати стрічку
+    }
+  }
+
   // 🗳 Опитування «хто переможе?» за годину до топ-матчу
   async function postPoll(m, state) {
     const msgs = {};
@@ -1359,6 +1394,14 @@ export function startNews(bot) {
         // Таблиці з черги йдуть альбомом; якщо підсумку немає (мало матчів), вийдуть окремо наступної перевірки
         if (await postDaySummary(channels, state.tableQueue || [])) state.tableQueue = [];
       }
+
+      // 🎬 Відеоогляди матчів
+      state.highlights ??= {};
+      if (channels.length && awake(hour) && now >= (state.highlightsNext || 0)) {
+        state.highlightsNext = now + HIGHLIGHTS_EVERY;
+        await postHighlights(matches, state, channels, now);
+      }
+      for (const [id, time] of Object.entries(state.highlights)) if (now - time > 72 * HOUR) delete state.highlights[id];
 
       // 📰 Новини за розкладом
       const slot = `${today}:${hour}`;
