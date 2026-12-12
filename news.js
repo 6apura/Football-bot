@@ -7,7 +7,7 @@
 //   🇺🇦 понеділок 10:00 — «Українці в Європі»: ігри, хвилини, голи, асисти, оцінки за тиждень
 //   📊 коли тур зіграно повністю — турнірна таблиця ліги
 //   🔥 одразу — гарячі новини про футболістів (трансфер, травма, контракт…) українців і зірок, до 5 на день
-//   🎬 після матчу — офіційний відеоогляд з YouTube (Ла Ліга, Бундесліга, Серія A) для матчів великих клубів
+//   🎬 після матчу — відеоогляд з YouTube (українською від MEGOGO, інакше — офіційний від ліги) для матчів великих клубів
 //   📰 щогодини 10:00–22:00 — головна новина окремим постом з 5 сайтів: європейські й українські чергуються
 //
 // Час — каналу (CHANNEL_TZ, типово Прага). Уночі (01:00–09:00) нічого не публікуємо, щоб не будити підписників.
@@ -29,7 +29,7 @@ import { claudeEnabled } from './claude.js';
 import { findRepeats } from './repeats.js';
 import { writeStory } from './story.js';
 import { withTz, cityOf } from './settings.js';
-import { awaitingHighlight, findHighlight, fetchFeed } from './highlights.js';
+import { awaitingHighlight, findHighlight, fetchFeed, feedKeysFor } from './highlights.js';
 
 const TZ = process.env.CHANNEL_TZ || 'Europe/Prague';
 const CITY = cityOf(TZ);
@@ -997,7 +997,7 @@ export function startNews(bot) {
   async function postHighlight(m, video, channels) {
     const text =
       `🎬 <b>Огляд матчу</b>\n<b>${escape(scoreLine(m))}</b>\n🏆 ${escape(m.competition?.name || '')}\n\n` +
-      `▶️ <a href="${video.url}">Дивитися огляд</a>\n\n#огляд`;
+      `▶️ <a href="${video.url}">Дивитися огляд</a>${video.ukrainian ? ' 🇺🇦' : ''}\n\n#огляд`;
     await postText(text, { url: video.url, prefer_large_media: true }, channels, buttons(tableButton(m)));
   }
 
@@ -1008,9 +1008,8 @@ export function startNews(bot) {
     const waiting = matches.filter((m) => !state.highlights[m.id] && awaitingHighlight(m, now) && wantsHighlight(m, state.matchOfDayId));
     const feeds = {};
     for (const m of waiting) {
-      const code = m.competition.code;
-      feeds[code] ??= await fetchFeed(code).catch((error) => (console.log('Огляди:', error.message), []));
-      const video = findHighlight(m, feeds[code]);
+      for (const key of feedKeysFor(m)) feeds[key] ??= await fetchFeed(key).catch((error) => (console.log('Огляди:', error.message), []));
+      const video = findHighlight(m, feeds, now);
       if (!video) continue;
       state.highlights[m.id] = now;
       state.highlightCount++;

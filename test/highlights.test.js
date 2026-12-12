@@ -38,17 +38,18 @@ test('Огляд саме цього матчу: обидві команди, п
     video('LAZIO-ROMA 0-1 | CLASSIC HIGHLIGHTS SERIE A 2025/26', '2026-12-11T22:00:00Z'), // архів
     video('Monterisi Nets Stoppage Time Winner | UDINESE-FROSINONE | HIGHLIGHTS | Serie A 2026/27', '2026-12-11T22:37:04Z'),
   ];
-  assert.equal(findHighlight(m, videos)?.title, videos[2].title);
+  const late = Date.parse('2026-12-12T12:00:00Z');
+  assert.equal(findHighlight(m, { SA: videos }, late)?.title, videos[2].title);
   // Огляд минулої зустрічі тих самих команд (до стартового свистка) — не наш
-  assert.equal(findHighlight({ ...m, utcDate: '2026-12-12T00:00:00Z' }, videos), null);
+  assert.equal(findHighlight({ ...m, utcDate: '2026-12-12T00:00:00Z' }, { SA: videos }, late), null);
   // Огляд без слова Highlights (повний запис матчу) — пропускаємо
-  assert.equal(findHighlight(m, [video('Udinese vs. Frosinone | Matchday 15 - Serie A', '2026-12-11T22:00:00Z')]), null);
+  assert.equal(findHighlight(m, { SA: [video('Udinese vs. Frosinone | Matchday 15 - Serie A', '2026-12-11T22:00:00Z')] }, late), null);
   // Ліга без офіційного каналу з оглядами
-  assert.equal(findHighlight({ ...m, competition: { code: 'PL' } }, videos), null);
+  assert.equal(findHighlight({ ...m, competition: { code: 'PL' } }, { SA: videos }, late), null); // у АПЛ немає стрічки Серії A
   // Бундесліга 2 і трансляції не беремо
   const b = match('BL1', team(7, 'Гамбург', 'Hamburger SV', 'HSV'), team(6, 'Шальке', 'FC Schalke 04', 'Schalke'), '2026-12-11T19:30:00Z');
-  assert.equal(findHighlight(b, [video('LIVE 🔴 Hamburger SV vs. FC Schalke 04 | Highlights', '2026-12-11T21:00:00Z')]), null);
-  assert.ok(findHighlight(b, [video('What A Start! | HAMBURGER SV - SCHALKE 04 | Highlights | Matchday 13 – Bundesliga', '2026-12-11T21:41:00Z')]));
+  assert.equal(findHighlight(b, { BL1: [video('LIVE 🔴 Hamburger SV vs. FC Schalke 04 | Highlights', '2026-12-11T21:00:00Z')] }, late), null);
+  assert.ok(findHighlight(b, { BL1: [video('What A Start! | HAMBURGER SV - SCHALKE 04 | Highlights | Matchday 13 – Bundesliga', '2026-12-11T21:41:00Z')] }, late));
 });
 
 test('Які матчі чекають на огляд', () => {
@@ -60,9 +61,36 @@ test('Які матчі чекають на огляд', () => {
   assert.ok(awaitingHighlight(m, now));
   assert.ok(!awaitingHighlight({ ...m, status: 'IN_PLAY' }, now));
   assert.ok(!awaitingHighlight({ ...m, utcDate: '2026-12-10T20:00:00Z' }, now)); // надто давно
-  assert.ok(!awaitingHighlight({ ...m, competition: { code: 'PL' } }, now));
   assert.ok(wantsHighlight(m, null)); // великий клуб
   const small = match('PD', betis, sevilla, '2026-12-11T20:00:00Z');
   assert.ok(!wantsHighlight(small, null));
   assert.ok(wantsHighlight(small, 1)); // але «Матч дня» — так
+});
+
+test('Огляд українською (MEGOGO) — першим; іноземний лише якщо українського довго немає', () => {
+  const m = match('PD', team(94, 'Вільярреал', 'Villarreal CF', 'Villarreal'), team(87, 'Райо Вальєкано', 'Rayo Vallecano de Madrid', 'Rayo Vallecano'), '2026-12-12T15:15:00Z');
+  const megogo = [
+    video('ПСЖ — Париж | 2 тайм | Чемпіонат Франції | Ліга 1 | Посилання на трансляцію 👇 | Аудіотрансляція', '2026-12-12T17:00:00Z'),
+    video('Вільярреал — Райо Вальєкано | Перший гол | 16 тур | Футбол | Ла ліга', '2026-12-12T15:40:00Z'),
+    video('Вільярреал — Райо Вальєкано | Битва характерів | Огляд матчу | 16 тур | Футбол | Ла ліга', '2026-12-12T17:18:56Z'),
+  ];
+  const official = [video('VILLARREAL CF 2 - 1 RAYO VALLECANO | RESUMEN LALIGA EA SPORTS', '2026-12-12T17:30:00Z')];
+  const soon = Date.parse('2026-12-12T17:40:00Z');
+  const ua = findHighlight(m, { megogo, PD: official }, soon);
+  assert.equal(ua.title, megogo[2].title);
+  assert.equal(ua.ukrainian, true);
+  // Українського ще немає: перші 4 години чекаємо, потім — офіційний огляд ліги
+  assert.equal(findHighlight(m, { megogo: [], PD: official }, soon), null);
+  const later = findHighlight(m, { megogo: [], PD: official }, Date.parse('2026-12-12T19:30:00Z'));
+  assert.equal(later.title, official[0].title);
+  assert.equal(later.ukrainian, false);
+  // Російськомовний дубль і огляд туру не беремо; АПЛ і ЛЧ — лише з MEGOGO
+  const ars = match('CL', team(57, 'Арсенал', 'Arsenal FC', 'Arsenal'), team(86, 'Реал Мадрид', 'Real Madrid CF', 'Real Madrid'), '2026-12-09T20:00:00Z');
+  const t = Date.parse('2026-12-09T23:00:00Z');
+  assert.equal(findHighlight(ars, { megogo: [video('Арсенал — Реал Мадрид | Обзор матча | Лига чемпионов', '2026-12-09T22:10:00Z')] }, t), null);
+  assert.ok(findHighlight(ars, { megogo: [video('Арсенал — Реал Мадрид | Шалений перший тайм | Огляд матчу | Ліга чемпіонів', '2026-12-09T22:10:00Z')] }, t));
+  // «Ман Сіті» не плутаємо з «Ман Юнайтед», «Реал Мадрид» — з «Реал Бетіс»
+  assert.ok(!teamMatches(team(65, 'Ман Сіті', 'Manchester City FC', 'Man City'), 'Ман Юнайтед — Челсі | Огляд матчу'));
+  assert.ok(!teamMatches(team(86, 'Реал Мадрид', 'Real Madrid CF', 'Real Madrid'), 'Реал Бетіс — Севілья | Огляд матчу'));
+  assert.ok(teamMatches({ ...team(65, 'Манчестер Сіті', 'Manchester City FC', 'Man City'), shortName: 'Ман Сіті' }, 'Манчестер Сіті — Челсі | Огляд матчу'));
 });
