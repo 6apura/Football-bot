@@ -122,8 +122,13 @@ function background(height) {
   );
 }
 
+// Підпис унизу кожної картки: канал ліворуч, бот праворуч — картку видно, хоч би куди її переслали
+export const CHANNEL_HANDLE = 'third_half_ua';
 function footer(height) {
-  return text(W - 48, height - 34, '@futbol_table_bot', { size: 22, weight: 500, color: C.muted, anchor: 'end' });
+  return (
+    text(48, height - 34, `@${CHANNEL_HANDLE}`, { size: 22, weight: 700, color: C.gold, anchor: 'start' }) +
+    text(W - 48, height - 34, '@futbol_table_bot', { size: 22, weight: 500, color: C.muted, anchor: 'end' })
+  );
 }
 
 function svgDoc(height, body) {
@@ -1829,6 +1834,7 @@ function slide(index, total, body) {
     // Логотип каналу: три золоті смуги + назва
     [0, 1, 2].map((i) => `<rect x="${TX - 170 + i * 22}" y="168" width="12" height="44" fill="${C.gold}"/>`).join('') +
     text(TX - 92, 204, 'ТРЕТІЙ ТАЙМ', { size: 36, weight: 800, anchor: 'start', spacing: 2 }) +
+    text(TX, 262, `@${CHANNEL_HANDLE}`, { size: 32, weight: 700, color: C.gold }) + // напис на кожному слайді й кадрі відео
     body + dots + `</svg>`
   );
 }
