@@ -9,6 +9,7 @@
 // за часом початку, лігою і схожістю назв команд.
 
 import { getTeamMatches } from './football.js';
+import { getMeta, setMeta } from './db.js';
 
 const API_URL = 'https://v3.football.api-sports.io';
 
@@ -18,27 +19,42 @@ const OUR_LEAGUES = new Set(Object.values(LEAGUE_IDS));
 
 const cache = new Map();
 
-// Лічильник запитів за день (ліміт безкоштовного тарифу — 100, скидається о 00:00 UTC)
+// Лічильник запитів за день (ліміт безкоштовного тарифу — 100, скидається о 00:00 UTC).
+// Зберігаємо на диску: інакше після кожного перезапуску (деплою) бот «забуває» витрачене
+// і вичерпує справжній ліміт. Після кожної відповіді звіряємось із тим, що каже сам API
 const DAILY_LIMIT = 100;
-let usage = { day: '', count: 0 };
+const LIMIT_TEXT = 'Ліміт запитів на склади вичерпано на сьогодні (100/день). Спробуй завтра.';
+let usage = null;
 
 export function budgetLeft() {
   const today = new Date().toISOString().slice(0, 10);
+  usage ??= getMeta('apiFootballUsage') || { day: today, count: 0 };
   if (usage.day !== today) usage = { day: today, count: 0 };
-  return DAILY_LIMIT - usage.count;
+  return Math.max(0, DAILY_LIMIT - usage.count);
 }
+
+function spend(count) {
+  budgetLeft(); // новий день — з нуля
+  usage.count = Math.min(DAILY_LIMIT, Math.max(usage.count, count));
+  setMeta('apiFootballUsage', usage);
+}
+
+export const isLimitError = (error) => error?.message === LIMIT_TEXT;
 
 async function request(path, cacheTime) {
   const cached = cache.get(path);
   if (cached && Date.now() - cached.time < cached.ttl) return cached.data;
 
-  if (budgetLeft() <= 0) throw new Error('Ліміт запитів на склади вичерпано на сьогодні (100/день). Спробуй завтра.');
-  usage.count++;
+  if (budgetLeft() <= 0) throw new Error(LIMIT_TEXT);
+  spend(usage.count + 1);
 
   const response = await fetch(API_URL + path, {
     headers: { 'x-apisports-key': process.env.API_FOOTBALL_KEY },
     signal: AbortSignal.timeout(20000), // завислий запит не блокуватиме сповіщення
   });
+  // Скільки запитів на сьогодні насправді лишилось — за даними самого API
+  const remaining = Number(response.headers.get('x-ratelimit-requests-remaining'));
+  if (response.headers.has('x-ratelimit-requests-remaining') && Number.isFinite(remaining)) spend(DAILY_LIMIT - remaining);
   if (!response.ok) throw new Error(`Помилка API складів: ${response.status}`);
 
   const data = await response.json();
@@ -46,7 +62,10 @@ async function request(path, cacheTime) {
   const errors = Object.values(data.errors || {});
   if (errors.length) {
     const text = String(errors[0]);
-    if (/limit/i.test(text)) throw new Error('Ліміт запитів на склади вичерпано на сьогодні (100/день). Спробуй завтра.');
+    if (/limit/i.test(text)) {
+      spend(DAILY_LIMIT); // API каже, що ліміт вичерпано — до кінця доби більше не питаємо
+      throw new Error(LIMIT_TEXT);
+    }
     throw new Error(`API складів: ${text}`);
   }
 
@@ -128,7 +147,9 @@ export async function recentLiveFixtures({ every = 3 * 60 * 1000, reserve = 25 }
       liveShared = { time: Date.now(), fixtures: await getLiveFixtures() };
     } catch (error) {
       liveShared = { time: Date.now(), fixtures: null }; // не повторюємо одразу
-      console.error('Live з API-Football недоступний:', error.message);
+      // Вичерпаний ліміт — не збій: до півночі UTC працюємо з football-data (власник отримує одне попередження з owner.js)
+      if (isLimitError(error)) console.log('Live з API-Football: ліміт на сьогодні вичерпано, працюю з football-data');
+      else console.error('Live з API-Football недоступний:', error.message);
     }
   }
   return Date.now() - liveShared.time > every + 60 * 1000 ? null : liveShared.fixtures;
