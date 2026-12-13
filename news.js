@@ -24,7 +24,7 @@ import { ALIASES, findPlayer } from './players.js';
 import { renderDigest } from './digest.js';
 import { getChannels, removeChannel, newsState, save } from './db.js';
 import { ownerId } from './owner.js';
-import { fetchRomano, retell } from './romano.js';
+import { fetchRomano, retell, INSIDERS } from './romano.js';
 import { claudeEnabled } from './claude.js';
 import { findRepeats } from './repeats.js';
 import { writeStory } from './story.js';
@@ -330,12 +330,12 @@ const HOT_GAP = 40 * MINUTE;
 // 📡 Романо й Орнстейн: разом до 7 постів і 30 запитів до Claude на день; старіше за 3 години не беремо
 const ROMANO = { perDay: 7, callsPerDay: 30, maxAge: 3 * HOUR, every: 10 * MINUTE, pause: 30 * MINUTE };
 
-// Що ще не розглядали: спершу «here we go» й офіційне, далі — найсвіжіше
+// Що ще не розглядали: спершу Романо, у ньому — «here we go» й офіційне, далі — найсвіжіше
 export function pickRomano(posts, seen = [], now = Date.now(), maxAge = ROMANO.maxAge) {
   const strong = (p) => (/here we go|\bofficial/i.test(p.text) ? 1 : 0);
   return posts
     .filter((p) => now - p.time < maxAge && !seen.includes(p.key ?? p.id))
-    .sort((a, b) => strong(b) - strong(a) || b.time - a.time);
+    .sort((a, b) => (b.main ?? true) - (a.main ?? true) || strong(b) - strong(a) || b.time - a.time);
 }
 
 // Зірки: «мбаппе» → Mbappe. Шукаємо початок слова, щоб «Ямаля», «Довбика» теж знаходились
@@ -962,9 +962,12 @@ export function startNews(bot) {
   async function postRomano(state, channels, maxAge = ROMANO.maxAge) {
     const r = (state.romano ??= { seen: [] });
     const today = kyivDay();
-    if (r.day !== today) Object.assign(r, { day: today, posts: 0, calls: 0 });
+    if (r.day !== today) Object.assign(r, { day: today, posts: 0, calls: 0, bySource: {} });
+    r.bySource ??= {};
     if (r.posts >= ROMANO.perDay) return false;
-    for (const post of pickRomano(await fetchRomano(), r.seen, Date.now(), maxAge).slice(0, 3)) {
+    // Джерело, що вичерпало свій денний ліміт (Орнстейн — 2), пропускаємо
+    const open = (p) => !(INSIDERS.find((i) => i.channel === p.channel)?.perDay <= (r.bySource[p.channel] || 0));
+    for (const post of pickRomano((await fetchRomano()).filter(open), r.seen, Date.now(), maxAge).slice(0, 3)) {
       if (r.calls >= ROMANO.callsPerDay) return false;
       r.calls++;
       const story = await retell(post, state.seenTitles);
@@ -976,6 +979,7 @@ export function startNews(bot) {
       remember(state, [item]);
       state.lastNewsUa = isUkrainianNews(item);
       r.posts++;
+      if (post.channel) r.bySource[post.channel] = (r.bySource[post.channel] || 0) + 1;
       save();
       await postStory(item, { hot: { tag: story.tag, star: story.player || null }, meta: {} }, channels);
       return true;

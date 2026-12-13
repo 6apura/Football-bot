@@ -6,10 +6,11 @@
 
 import { askClaude } from './claude.js';
 
+// Романо — головний: його дописи завжди першими. Орнстейн — доповнення, до 2 постів на день.
 // Канал Орнстейна неофіційний: дописи The Athletic і його самого, тож підписуємо обох
 export const INSIDERS = [
-  { channel: 'fabrizioromanotg', name: 'Фабріціо Романо' },
-  { channel: 'david_ornstein', name: 'Девід Орнстейн (The Athletic)' },
+  { channel: 'fabrizioromanotg', name: 'Фабріціо Романо', main: true },
+  { channel: 'david_ornstein', name: 'Девід Орнстейн (The Athletic)', perDay: 2 },
 ];
 export const ROMANO_TAGS = ['ТРАНСФЕР', 'КОНТРАКТ', 'ТРЕНЕР', 'ТРАВМА', 'НАГОРОДА', 'РЕКОРД', "КАР'ЄРА", 'ДИСКВАЛІФІКАЦІЯ', 'ЗАЯВА', 'НОВИНА'];
 
@@ -59,7 +60,7 @@ export function isEvent(post) {
   return !QUOTE.test(post.text) || NEWSY_QUOTE.test(post.text);
 }
 
-async function fetchInsider({ channel, name }) {
+async function fetchInsider({ channel, name, main = false }) {
   const response = await fetch(`https://t.me/s/${channel}`, {
     headers: { 'User-Agent': 'Mozilla/5.0 (football-news-bot)' },
     signal: AbortSignal.timeout(15000),
@@ -67,7 +68,7 @@ async function fetchInsider({ channel, name }) {
   if (!response.ok) throw new Error(`Канал ${name}: ${response.status}`);
   return parseChannel(await response.text())
     .filter(isEvent)
-    .map((p) => ({ ...p, key: `${channel}/${p.id}`, source: name }));
+    .map((p) => ({ ...p, key: `${channel}/${p.id}`, source: name, channel, main }));
 }
 
 // Дописи всіх інсайдерів. Один канал недоступний — беремо решту

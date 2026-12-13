@@ -178,6 +178,12 @@ test('Романо: розбір каналу, відбір і переказ', 
   const now = Date.parse('2026-12-10T14:30:00Z');
   assert.deepEqual(pickRomano(posts.filter(isEvent), [], now, 4 * 3600e3).map((p) => p.id), [1, 4]); // офіційне — першим
   assert.deepEqual(pickRomano(posts.filter(isEvent), [4], now).map((p) => p.id), []); // 1 — застара, 4 — вже була
+  // Романо завжди перед Орнстейном, навіть якщо в того свіжіше й «official»
+  const mix = [
+    { id: 7, key: 'david_ornstein/7', main: false, text: 'Official: Lloris retires', time: now - 60e3 },
+    { id: 8, key: 'fabrizioromanotg/8', main: true, text: 'X agrees new contract', time: now - 3600e3 },
+  ];
+  assert.deepEqual(pickRomano(mix, [], now).map((p) => p.id), [8, 7]);
 
   let request;
   const fake = (answer, stop_reason = 'end_turn') => ({
