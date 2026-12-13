@@ -1,7 +1,7 @@
 import './_env.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseYouTubeFeed, findHighlight, teamMatches, awaitingHighlight } from '../highlights.js';
+import { parseYouTubeFeed, findHighlight, teamMatches, awaitingHighlight, hookOf } from '../highlights.js';
 import { wantsHighlight } from '../news.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -77,9 +77,10 @@ test('Пара оглядів: світовий у пості + українсь
   const official = [video('VILLARREAL CF 2 - 1 RAYO VALLECANO | RESUMEN LALIGA EA SPORTS', '2026-12-12T17:30:00Z')];
   const soon = Date.parse('2026-12-12T17:40:00Z');
   const pair = findHighlight(m, { megogo, PD: official }, soon);
-  assert.equal(pair.title, official[0].title);
-  assert.equal(pair.ukrainian, false);
-  assert.equal(pair.uaUrl, megogo[2].url);
+  assert.equal(pair.title, megogo[2].title); // головний — український
+  assert.equal(pair.ukrainian, true);
+  assert.equal(pair.hook, 'Битва характерів');
+  assert.equal(pair.worldUrl, official[0].url); // запасний — для тих, хто за кордоном
   // Є лише одна половина пари: перші 4 години чекаємо другу, потім постимо, що є
   assert.equal(findHighlight(m, { megogo: [], PD: official }, soon), null);
   assert.equal(findHighlight(m, { megogo, PD: [] }, soon), null);
@@ -98,4 +99,9 @@ test('Пара оглядів: світовий у пості + українсь
   assert.ok(!teamMatches(team(65, 'Ман Сіті', 'Manchester City FC', 'Man City'), 'Ман Юнайтед — Челсі | Огляд матчу'));
   assert.ok(!teamMatches(team(86, 'Реал Мадрид', 'Real Madrid CF', 'Real Madrid'), 'Реал Бетіс — Севілья | Огляд матчу'));
   assert.ok(teamMatches({ ...team(65, 'Манчестер Сіті', 'Manchester City FC', 'Man City'), shortName: 'Ман Сіті' }, 'Манчестер Сіті — Челсі | Огляд матчу'));
+});
+
+test('Підзаголовок українського огляду', () => {
+  assert.equal(hookOf('Жил Вісенте — Спортінг | Хет-трик Саласара | Огляд матчу | 14 тур | Футбол'), 'Хет-трик Саласара');
+  assert.equal(hookOf('Гавр — Ле-Ман | Огляд матчу | 14 тур | Футбол | Чемпіонат Франції'), '');
 });

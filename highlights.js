@@ -2,9 +2,9 @@
 // в пості. Самі відео не завантажуємо й не копіюємо.
 //
 // Спершу шукаємо огляд українською — на каналі MEGOGO СПОРТ (офіційний мовник в Україні: Ла Ліга,
-// Серія A, Ліга 1, єврокубки…). Але MEGOGO відкриває свої відео лише в Україні, а частина читачів
-// за кордоном — тож якщо в ліги є свій канал, чекаємо пару: офіційний огляд (дивиться весь світ)
-// + українське посилання. Якщо за кілька годин один з них так і не з'явився — постимо той, що є.
+// Серія A, Ліга 1, єврокубки…): голи й головні моменти українською. Але MEGOGO відкриває свої відео
+// лише в Україні — тож якщо в ліги є свій канал, чекаємо пару: український огляд головний, офіційний
+// огляд ліги — запасне посилання для тих, хто за кордоном. Не дочекались пари за кілька годин — постимо, що є.
 // Стрічка нових відео каналу (youtube.com/feeds/videos.xml) — публічна, без ключів.
 // Новий канал: id з адреси youtube.com/channel/UC… і слово, яким позначено огляд у назві відео.
 
@@ -69,8 +69,14 @@ export function teamMatches(team, title) {
 }
 
 // Огляд саме цього матчу: обидві команди в назві, позначка огляду, вийшов після стартового свистка.
-// videos — { [feed.key]: відео }. Повертає { ...світовийАбоУкраїнський, ukrainian, uaOnly, uaUrl }:
-// головне відео (його Telegram вбудує в пост) — те, що дивиться весь світ; uaUrl — українська версія
+// videos — { [feed.key]: відео }. Повертає { ...головне, ukrainian, uaOnly, hook, worldUrl }:
+// головне — українське, якщо є; worldUrl — офіційний огляд ліги (дивиться весь світ)
+// «Жил Вісенте — Спортінг | Хет-трик Саласара | Огляд матчу | 14 тур» → «Хет-трик Саласара»
+export function hookOf(title) {
+  const part = title.split('|').map((s) => s.trim())[1] || '';
+  return part && !/огляд|тур\b|футбол/i.test(part) ? part : '';
+}
+
 export function findHighlight(match, videos, now = Date.now()) {
   const kickoff = Date.parse(match.utcDate);
   const feeds = feedsFor(match.competition?.code);
@@ -87,13 +93,13 @@ export function findHighlight(match, videos, now = Date.now()) {
   const pick = (ukrainian) => {
     for (const feed of feeds.filter((f) => !!f.ukrainian === ukrainian)) {
       const v = find(feed);
-      if (v) return { ...v, ukrainian, uaOnly: !!feed.uaOnly };
+      if (v) return { ...v, ukrainian, uaOnly: !!feed.uaOnly, hook: ukrainian ? hookOf(v.title) : '' };
     }
     return null;
   };
   const ua = pick(true);
   const world = pick(false);
-  if (world && ua) return { ...world, uaUrl: ua.url };
+  if (world && ua) return { ...ua, worldUrl: world.url };
   const hasWorldFeed = feeds.some((f) => !f.ukrainian);
   if (hasWorldFeed && now - kickoff < PAIR_WAIT) return null; // чекаємо на другу половину пари
   return world || ua;

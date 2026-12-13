@@ -51,7 +51,7 @@ const MATCH_OF_DAY = { hour: 10, minute: 30 };
 const LEAGUE_WEIGHT = { CL: 6, PL: 5, PD: 4, BL1: 3, SA: 3, UPL: 3, EL: 3, FL1: 2, ECL: 2 };
 const MAX_GOALS = 15; // голів топ-матчів на день
 const GOAL_RESERVE = 40; // автора гола шукаємо, лише поки запитів API-Football вдосталь
-const MAX_HIGHLIGHTS = 6; // відеооглядів на день
+const MAX_HIGHLIGHTS = 10; // відеооглядів на день
 const HIGHLIGHTS_EVERY = 10 * MINUTE; // як часто зазираємо в стрічки YouTube
 const UA_COLLECT_HOUR = 8; // збираємо вчорашню статистику українців
 const UA_WEEKLY = { day: 1, hour: 10 }; // понеділок, 10:00
@@ -514,7 +514,8 @@ function isBigMatch(m) {
 // лише один великий клуб — раз анонсували, покажемо голи й результат
 export const isFollowed = (m, motdId) => isBigMatch(m) || (motdId != null && m.id === motdId);
 
-// Відеоогляд публікуємо для топ-матчів, «Матчу дня» і матчів з хоча б одним великим клубом
+// Головні матчі для відеоогляду: топ-матчі, «Матч дня», хоча б один великий клуб — їх беремо першими
+// й будь-якою мовою. Решту матчів наших ліг — лише якщо є огляд українською
 export const wantsHighlight = (m, motdId) =>
   isFollowed(m, motdId) || BIG_CLUBS.has(m.homeTeam?.id) || BIG_CLUBS.has(m.awayTeam?.id);
 
@@ -1016,12 +1017,12 @@ export function startNews(bot) {
 
   // 🎬 Офіційний відеоогляд: посилання на YouTube, Telegram показує відео в пості
   async function postHighlight(m, video, channels) {
+    const lines = [`▶️ <a href="${video.url}">${video.ukrainian ? 'Дивитися огляд українською' : 'Дивитися огляд'}</a>${video.ukrainian ? ' 🇺🇦' : ''}`];
+    if (video.hook) lines.unshift(`<i>${escape(video.hook)}</i>`);
+    if (video.worldUrl) lines.push(`🌍 Не в Україні? <a href="${video.worldUrl}">Офіційний огляд ліги</a>`);
+    else if (video.uaOnly) lines.push('<i>Відео доступне лише в Україні</i>');
     const text =
-      `🎬 <b>Огляд матчу</b>\n<b>${escape(scoreLine(m))}</b>\n🏆 ${escape(m.competition?.name || '')}\n\n` +
-      `▶️ <a href="${video.url}">Дивитися огляд</a>${video.ukrainian ? ' 🇺🇦' : ''}` +
-      (video.uaUrl ? `\n🇺🇦 <a href="${video.uaUrl}">Огляд українською</a> <i>(доступний лише в Україні)</i>` : '') +
-      (video.uaOnly ? `\n<i>Відео доступне лише в Україні</i>` : '') +
-      `\n\n#огляд`;
+      `🎬 <b>Огляд матчу</b>\n<b>${escape(scoreLine(m))}</b>\n🏆 ${escape(m.competition?.name || '')}\n\n` + lines.join('\n') + '\n\n#огляд';
     await postText(text, { url: video.url, prefer_large_media: true }, channels, buttons(tableButton(m)));
   }
 
@@ -1029,12 +1030,20 @@ export function startNews(bot) {
     const today = kyivDay();
     if (state.highlightDay !== today) [state.highlightDay, state.highlightCount] = [today, 0];
     if (state.highlightCount >= MAX_HIGHLIGHTS) return;
-    const waiting = matches.filter((m) => !state.highlights[m.id] && awaitingHighlight(m, now) && wantsHighlight(m, state.matchOfDayId));
+    const main = (m) => wantsHighlight(m, state.matchOfDayId);
+    const waiting = matches.filter((m) => !state.highlights[m.id] && awaitingHighlight(m, now)).sort((a, b) => main(b) - main(a));
     const feeds = {};
+    for (const key of new Set(waiting.flatMap(feedKeysFor))) {
+      // Стрічка YouTube — лише 15 останніх відео, а MEGOGO викладає десятки на день.
+      // Тож пам'ятаємо побачене за 2 доби, щоб огляд не «випав», поки до нього дійде черга
+      const fresh = await fetchFeed(key).catch((error) => (console.log('Огляди:', error.message), []));
+      const known = (state.feedCache ??= {})[key] || [];
+      const ids = new Set(fresh.map((v) => v.id));
+      feeds[key] = state.feedCache[key] = [...fresh, ...known.filter((v) => !ids.has(v.id) && now - v.time < 48 * HOUR)];
+    }
     for (const m of waiting) {
-      for (const key of feedKeysFor(m)) feeds[key] ??= await fetchFeed(key).catch((error) => (console.log('Огляди:', error.message), []));
       const video = findHighlight(m, feeds, now);
-      if (!video) continue;
+      if (!video || (!main(m) && !video.ukrainian)) continue;
       state.highlights[m.id] = now;
       state.highlightCount++;
       save();
