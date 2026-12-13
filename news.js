@@ -662,15 +662,29 @@ export function startNews(bot) {
   // Підпис може бути функцією від каналу (наприклад, відсоток вгаданих — у кожного каналу свій)
   const captionFor = (caption, channel) => (typeof caption === 'function' ? caption(channel) : caption);
 
+  // → [{ chat, id }] надісланих повідомлень (щоб потім можна було видалити)
   async function postPhoto(png, caption, channels = getChannels(), reply_markup = buttons()) {
     let photo = new InputFile(png, 'post.png');
+    const sent = [];
     for (const channel of channels) {
       try {
         const message = await bot.api.sendPhoto(channel.id, photo, { caption: captionFor(caption, channel), parse_mode: 'HTML', reply_markup });
         photo = message.photo.at(-1).file_id;
+        sent.push({ chat: channel.id, id: message.message_id });
       } catch (error) {
         handleError(channel, error);
       }
+    }
+    return sent;
+  }
+
+  // ⚽ У стрічці лишається лише останній пост про гол матчу: новий гол чи результат прибирають попередній
+  async function dropGoalPosts(matchId) {
+    const posts = newsState().goalPosts?.[matchId]?.messages || [];
+    delete newsState().goalPosts?.[matchId];
+    save();
+    for (const { chat, id } of posts) {
+      await bot.api.deleteMessage(chat, id).catch((error) => console.log('Не вдалося прибрати старий пост про гол:', error.message));
     }
   }
 
@@ -819,7 +833,10 @@ export function startNews(bot) {
     if (goals.length) caption += '\n' + goals.map((g) => escape(goalNote(g))).join('\n');
     if (ua) caption += '\n\n🇺🇦 Забив українець!';
     caption += `\n\n${escape(m.competition?.name || '')} · #live${ua ? ' #українці' : ''}`;
-    await postPhoto(png, caption, undefined, buttons(tableButton(m)));
+    const sent = await postPhoto(png, caption, undefined, buttons(tableButton(m)));
+    await dropGoalPosts(m.id); // спершу новий пост, потім прибираємо старий — стрічка не лишається порожньою
+    (newsState().goalPosts ??= {})[m.id] = { messages: sent, time: Date.now() };
+    save();
   }
 
   // 🇺🇦 Підсумок тижня українців
@@ -1262,10 +1279,14 @@ export function startNews(bot) {
           const done = new Set(list.map((m) => String(m.id)));
           state.finished = Object.fromEntries(queue.filter(([id, t]) => !done.has(id) && now - t < HOUR));
           save();
-          if (list.length && channels.length) await postResults(list);
+          if (list.length && channels.length) {
+            await postResults(list);
+            for (const m of list) await dropGoalPosts(m.id); // результат замінює останній пост про гол
+          }
         }
       }
       for (const [id, p] of Object.entries(state.polls)) if (now - p.time > 48 * HOUR) delete state.polls[id];
+      for (const [id, g] of Object.entries(state.goalPosts || {})) if (now - g.time > 24 * HOUR) delete state.goalPosts[id];
       save();
     } catch (error) {
       console.error('Помилка автопостів (live):', error.message);

@@ -73,15 +73,31 @@ const PREDICT_REMIND = 2 * 60 * MINUTE;
 
 export function startNotifier(bot) {
   // makeText — функція, бо текст для кожного чату свій (час у його часовому поясі)
+  // → [{ chat, id }] надісланих повідомлень
   async function send(chatIds, makeText, reply_markup) {
+    const sent = [];
     for (const chatId of chatIds) {
       try {
         const text = withChat(chatId, makeText);
-        await bot.api.sendMessage(chatId, text, { parse_mode: 'HTML', reply_markup });
+        const message = await bot.api.sendMessage(chatId, text, { parse_mode: 'HTML', reply_markup });
+        sent.push({ chat: chatId, id: message.message_id });
       } catch (error) {
         // Наприклад, користувач заблокував бота — просто пропускаємо
         console.error(`Не вдалося надіслати в ${chatId}:`, error.description || error.message);
       }
+    }
+    return sent;
+  }
+
+  // ⚽ У чаті лишається лише останнє повідомлення про гол матчу: нове (гол, скасований гол,
+  // фінальний свисток) прибирає попереднє. Спершу надсилаємо нове, потім видаляємо старе —
+  // і лише в тих чатах, куди нове справді дійшло
+  async function replaceGoalMessages(n, sent, keep = true) {
+    const fresh = new Set(sent.map((s) => String(s.chat)));
+    const old = n.goalMsgs || [];
+    n.goalMsgs = [...old.filter((s) => !fresh.has(String(s.chat))), ...(keep ? sent : [])];
+    for (const { chat, id } of old.filter((s) => fresh.has(String(s.chat)))) {
+      await bot.api.deleteMessage(chat, id).catch(() => {}); // користувач міг сам видалити
     }
   }
 
@@ -89,6 +105,7 @@ export function startNotifier(bot) {
   // завантажуємо в Telegram один раз, далі шлемо її file_id.
   // Якщо картинка не намалювалась — надсилаємо просто текст
   async function sendCard(chatIds, cardOptions, makeCaption) {
+    const sent = [];
     const byTz = Map.groupBy(chatIds, (chatId) => getSettings(chatId).tz);
     for (const [tz, chats] of byTz) {
       let photo;
@@ -96,7 +113,7 @@ export function startNotifier(bot) {
         photo = new InputFile(await withTz(tz, () => renderMatchCard(cardOptions)), 'match.png');
       } catch (error) {
         console.error('Не вдалося намалювати картку:', error.message);
-        await send(chats, makeCaption);
+        sent.push(...(await send(chats, makeCaption)));
         continue;
       }
       for (const chatId of chats) {
@@ -104,11 +121,13 @@ export function startNotifier(bot) {
           const caption = withChat(chatId, makeCaption);
           const message = await bot.api.sendPhoto(chatId, photo, { caption, parse_mode: 'HTML' });
           photo = message.photo.at(-1).file_id;
+          sent.push({ chat: chatId, id: message.message_id });
         } catch (error) {
           console.error(`Не вдалося надіслати в ${chatId}:`, error.description || error.message);
         }
       }
     }
+    return sent;
   }
 
   async function tryLineups(match) {
@@ -242,7 +261,7 @@ export function startNotifier(bot) {
 
         const goalFans = want('goals');
         if (home + away < prevHome + prevAway) {
-          await send(goalFans, () => formatDisallowed(m));
+          await replaceGoalMessages(n, await send(goalFans, () => formatDisallowed(m)));
         } else if (goalFans.length) {
           const sides = [];
           if (home > prevHome) sides.push('home');
@@ -252,7 +271,7 @@ export function startNotifier(bot) {
           const goal = events.filter(isGoal).at(-1) || null;
           for (const side of sides) {
             const card = { match: m, fixture, events, headline: 'ГОЛ!', note: goalNote(goal) };
-            await sendCard(goalFans, card, () => formatGoal(m, goal, side));
+            await replaceGoalMessages(n, await sendCard(goalFans, card, () => formatGoal(m, goal, side)));
           }
         }
         n.score = score;
@@ -266,7 +285,7 @@ export function startNotifier(bot) {
       const finalFans = want('final');
       if (finalFans.length && now - kickoff < 4 * 60 * MINUTE) {
         const { fixture, events } = await tryEvents(m);
-        await sendCard(finalFans, { match: m, fixture, events }, () => formatFinal(m));
+        await replaceGoalMessages(n, await sendCard(finalFans, { match: m, fixture, events }, () => formatFinal(m)), false);
       }
     }
   }
