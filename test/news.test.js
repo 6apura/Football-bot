@@ -169,6 +169,12 @@ test('Романо: розбір каналу, відбір і переказ', 
   assert.equal(posts[0].link, 'https://t.me/FabrizioRomanoTG/1');
   assert.equal(posts[0].image, 'https://cdn4.telesco.pe/file/1.jpg');
   assert.deepEqual(posts.filter(isEvent).map((p) => p.id), [1, 4]);
+  // Змістовні цитати (трансферне вікно, травма) беремо, емоції після матчу — ні
+  const q = (text) => isEvent({ text });
+  assert.ok(q('🚨 Roberto De Zerbi: “In January we have to be smart. If we find a good solution, we have to sign”'));
+  assert.ok(q('🤕 Xabi Alonso on Emegha’s injury: “We need to wait for the tests, but we really feel for him”'));
+  assert.ok(!q('🔵🔴 Hansi Flick: “Scoring ten goals would have been fine, but yes, we’re proud of the deal we showed”'));
+  assert.ok(!q('Buy ads: telega.io — Saka returns to training'));
   const now = Date.parse('2026-12-10T14:30:00Z');
   assert.deepEqual(pickRomano(posts.filter(isEvent), [], now, 4 * 3600e3).map((p) => p.id), [1, 4]); // офіційне — першим
   assert.deepEqual(pickRomano(posts.filter(isEvent), [4], now).map((p) => p.id), []); // 1 — застара, 4 — вже була

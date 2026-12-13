@@ -327,14 +327,14 @@ const HOT_TYPES = [
 const HOT_DONE = /офіційно|підписав|перейшов|продан|придбав|визнали|отримав|виграв|став гравцем|травмув|травму|пошкодж|операці|вибув|звільн|відставк|призначен|очолив|дискваліф|рекорд|завершив кар|продовжив/i;
 const HOT_PER_DAY = 5;
 const HOT_GAP = 40 * MINUTE;
-// 📡 Романо: до 5 постів і 20 запитів до Claude на день; старіше за 3 години не беремо
-const ROMANO = { perDay: 5, callsPerDay: 20, maxAge: 3 * HOUR, every: 10 * MINUTE, pause: 30 * MINUTE };
+// 📡 Романо й Орнстейн: разом до 7 постів і 30 запитів до Claude на день; старіше за 3 години не беремо
+const ROMANO = { perDay: 7, callsPerDay: 30, maxAge: 3 * HOUR, every: 10 * MINUTE, pause: 30 * MINUTE };
 
 // Що ще не розглядали: спершу «here we go» й офіційне, далі — найсвіжіше
 export function pickRomano(posts, seen = [], now = Date.now(), maxAge = ROMANO.maxAge) {
   const strong = (p) => (/here we go|\bofficial/i.test(p.text) ? 1 : 0);
   return posts
-    .filter((p) => now - p.time < maxAge && !seen.includes(p.id))
+    .filter((p) => now - p.time < maxAge && !seen.includes(p.key ?? p.id))
     .sort((a, b) => strong(b) - strong(a) || b.time - a.time);
 }
 
@@ -410,7 +410,7 @@ function firstSentences(text, limit) {
 }
 
 // Емодзі до заголовка — за змістом новини
-const HOT_EMOJI = { ТРАВМА: '🚑', КОНТРАКТ: '📝', ТРАНСФЕР: '✍️', НАГОРОДА: '🏆', ТРЕНЕР: '👔', ДИСКВАЛІФІКАЦІЯ: '🟥', РЕКОРД: '📈', "КАР'ЄРА": '👋' };
+const HOT_EMOJI = { ТРАВМА: '🚑', КОНТРАКТ: '📝', ТРАНСФЕР: '✍️', НАГОРОДА: '🏆', ТРЕНЕР: '👔', ДИСКВАЛІФІКАЦІЯ: '🟥', ЗАЯВА: '🗣', РЕКОРД: '📈', "КАР'ЄРА": '👋' };
 function headlineEmoji(item, hot) {
   if (hot) return HOT_EMOJI[hot.tag] || '🔥';
   if (/забив|гол\b|голом|дубль|хет-трик|\d+:\d+/i.test(item.title)) return '⚽';
@@ -968,10 +968,10 @@ export function startNews(bot) {
       if (r.calls >= ROMANO.callsPerDay) return false;
       r.calls++;
       const story = await retell(post, state.seenTitles);
-      r.seen = [post.id, ...r.seen].slice(0, 100);
+      r.seen = [post.key ?? post.id, ...r.seen].slice(0, 150);
       save();
       if (!story) continue;
-      const item = { title: story.title, description: story.text, link: post.link, time: post.time, image: post.image, source: 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
+      const item = { title: story.title, description: story.text, link: post.link, time: post.time, image: post.image, source: post.source || 'Фабріціо Романо', credit: post.image ? 'Фото й джерело' : 'За даними' };
       if (isSeen(item, state)) continue; // про це вже писав інший сайт
       remember(state, [item]);
       state.lastNewsUa = isUkrainianNews(item);
