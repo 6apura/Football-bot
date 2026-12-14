@@ -1,15 +1,16 @@
 // 🎬 Офіційні відеоогляди матчів. Бот лише дає посилання на YouTube: Telegram показує відео прямо
 // в пості. Самі відео не завантажуємо й не копіюємо.
 //
-// Спершу шукаємо огляд українською — на каналі MEGOGO СПОРТ (офіційний мовник в Україні: Ла Ліга,
-// Серія A, Ліга 1, єврокубки…): голи й головні моменти українською. Але MEGOGO відкриває свої відео
-// лише в Україні — тож якщо в ліги є свій канал, чекаємо пару: український огляд головний, офіційний
-// огляд ліги — запасне посилання для тих, хто за кордоном. Не дочекались пари за кілька годин — постимо, що є.
+// Джерела — офіційні канали ліг (Ла Ліга, Бундесліга, Серія A): їхні огляди відкриваються в усьому світі.
+// Якщо додати український канал (ukrainian: true), бот чекатиме пару: український огляд головний,
+// офіційний — запасне посилання. Не дочекались пари за кілька годин — постимо, що є.
 // Стрічка нових відео каналу (youtube.com/feeds/videos.xml) — публічна, без ключів.
 // Новий канал: id з адреси youtube.com/channel/UC… і слово, яким позначено огляд у назві відео.
 
 export const HIGHLIGHT_FEEDS = [
-  { key: 'megogo', channel: 'UCCKMcQ8NpxeEN0h8LLe-y6Q', mark: /огляд матчу/i, ukrainian: true, uaOnly: true }, // MEGOGO СПОРТ, усі ліги; відео лише для України
+  // MEGOGO СПОРТ (UCCKMcQ8NpxeEN0h8LLe-y6Q) прибрали: його огляди відкриваються лише в Україні,
+  // а частина читачів за кордоном бачила «Відео недоступне». Український канал без такого
+  // обмеження можна додати з ukrainian: true — логіка пари нижче для нього працює.
   { key: 'PD', channel: 'UCTv-XvfzLX3i4IGWAm4sbmA', mark: /resumen|highlights/i, codes: ['PD'] }, // LALIGA EA SPORTS
   { key: 'BL1', channel: 'UC6UL29enLNe4mqwTfAyeNuw', mark: /highlights/i, codes: ['BL1'] }, // Bundesliga
   { key: 'SA', channel: 'UCBJeMCIeLQos7wacox4hmLQ', mark: /highlights|sintesi/i, codes: ['SA'] }, // Serie A
@@ -100,8 +101,8 @@ export function findHighlight(match, videos, now = Date.now()) {
   const ua = pick(true);
   const world = pick(false);
   if (world && ua) return { ...ua, worldUrl: world.url };
-  const hasWorldFeed = feeds.some((f) => !f.ukrainian);
-  if (hasWorldFeed && now - kickoff < PAIR_WAIT) return null; // чекаємо на другу половину пари
+  const pairPossible = feeds.some((f) => !f.ukrainian) && feeds.some((f) => f.ukrainian);
+  if (pairPossible && now - kickoff < PAIR_WAIT) return null; // чекаємо на другу половину пари
   return world || ua;
 }
 

@@ -67,34 +67,16 @@ test('Які матчі чекають на огляд', () => {
   assert.ok(wantsHighlight(small, 1)); // але «Матч дня» — так
 });
 
-test('Пара оглядів: світовий у пості + українське посилання (MEGOGO лише для України)', () => {
+test('Офіційний огляд ліги публікуємо одразу (MEGOGO прибрали — лише для України)', () => {
   const m = match('PD', team(94, 'Вільярреал', 'Villarreal CF', 'Villarreal'), team(87, 'Райо Вальєкано', 'Rayo Vallecano de Madrid', 'Rayo Vallecano'), '2026-12-12T15:15:00Z');
-  const megogo = [
-    video('ПСЖ — Париж | 2 тайм | Чемпіонат Франції | Ліга 1 | Посилання на трансляцію 👇 | Аудіотрансляція', '2026-12-12T17:00:00Z'),
-    video('Вільярреал — Райо Вальєкано | Перший гол | 16 тур | Футбол | Ла ліга', '2026-12-12T15:40:00Z'),
-    video('Вільярреал — Райо Вальєкано | Битва характерів | Огляд матчу | 16 тур | Футбол | Ла ліга', '2026-12-12T17:18:56Z'),
-  ];
   const official = [video('VILLARREAL CF 2 - 1 RAYO VALLECANO | RESUMEN LALIGA EA SPORTS', '2026-12-12T17:30:00Z')];
-  const soon = Date.parse('2026-12-12T17:40:00Z');
-  const pair = findHighlight(m, { megogo, PD: official }, soon);
-  assert.equal(pair.title, megogo[2].title); // головний — український
-  assert.equal(pair.ukrainian, true);
-  assert.equal(pair.hook, 'Битва характерів');
-  assert.equal(pair.worldUrl, official[0].url); // запасний — для тих, хто за кордоном
-  // Є лише одна половина пари: перші 4 години чекаємо другу, потім постимо, що є
-  assert.equal(findHighlight(m, { megogo: [], PD: official }, soon), null);
-  assert.equal(findHighlight(m, { megogo, PD: [] }, soon), null);
-  const uaOnly = findHighlight(m, { megogo, PD: [] }, Date.parse('2026-12-12T19:30:00Z'));
-  assert.equal(uaOnly.title, megogo[2].title);
-  assert.equal(uaOnly.uaOnly, true);
-  const later = findHighlight(m, { megogo: [], PD: official }, Date.parse('2026-12-12T19:30:00Z'));
-  assert.equal(later.title, official[0].title);
-  assert.equal(later.ukrainian, false);
-  // Російськомовний дубль і огляд туру не беремо; АПЛ і ЛЧ — лише з MEGOGO
+  const megogo = [video('Вільярреал — Райо Вальєкано | Битва характерів | Огляд матчу | 16 тур | Футбол | Ла ліга', '2026-12-12T17:18:56Z')];
+  const v = findHighlight(m, { megogo, PD: official }, Date.parse('2026-12-12T17:40:00Z'));
+  assert.equal(v.title, official[0].title);
+  assert.equal(v.ukrainian, false);
+  // АПЛ і ЛЧ без власної стрічки — огляду немає
   const ars = match('CL', team(57, 'Арсенал', 'Arsenal FC', 'Arsenal'), team(86, 'Реал Мадрид', 'Real Madrid CF', 'Real Madrid'), '2026-12-09T20:00:00Z');
-  const t = Date.parse('2026-12-09T23:00:00Z');
-  assert.equal(findHighlight(ars, { megogo: [video('Арсенал — Реал Мадрид | Обзор матча | Лига чемпионов', '2026-12-09T22:10:00Z')] }, t), null);
-  assert.ok(findHighlight(ars, { megogo: [video('Арсенал — Реал Мадрид | Шалений перший тайм | Огляд матчу | Ліга чемпіонів', '2026-12-09T22:10:00Z')] }, t));
+  assert.equal(findHighlight(ars, { megogo: [video('Арсенал — Реал Мадрид | Огляд матчу | Ліга чемпіонів', '2026-12-09T22:10:00Z')] }, Date.parse('2026-12-09T23:00:00Z')), null);
   // «Ман Сіті» не плутаємо з «Ман Юнайтед», «Реал Мадрид» — з «Реал Бетіс»
   assert.ok(!teamMatches(team(65, 'Ман Сіті', 'Manchester City FC', 'Man City'), 'Ман Юнайтед — Челсі | Огляд матчу'));
   assert.ok(!teamMatches(team(86, 'Реал Мадрид', 'Real Madrid CF', 'Real Madrid'), 'Реал Бетіс — Севілья | Огляд матчу'));
